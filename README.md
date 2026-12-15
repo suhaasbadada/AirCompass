@@ -8,6 +8,8 @@
 
 ## What am I listening for?
 
+**First time on iPhone?** Open **Walk → Try a practice walk**. In about 25 seconds you’ll hear a left approach, left turn, right approach, right turn and arrival. The schematic uses a synthetic path and the same tracking and audio as a real walk. It never requests location, map tiles or directions. Practice starts at 5×, pauses when you leave Walk and counts only as a rehearsal if saving is enabled.
+
 Put on stereo headphones at a comfortable volume. The clip plays each cue once, one second apart:
 
 | Time | Cue | Meaning |
@@ -78,6 +80,8 @@ Rust locates the first planned cue window on the route. AirCompass scales that d
 4. Try **Pause → Resume**, switching tabs and disconnecting headphones. Switching tabs pauses tracking; resume explicitly. Without headphones, check that the app reports the problem rather than playing through the phone. **End walk** clears the route.
 
 ### Pocket mode · experimental
+
+If GPS goes stale, AirCompass clears the previous direction and location marker and waits for a fresh match. If location permission is revoked, the walk pauses. Open location settings, select **While Using the App** and **Precise Location**, then return and resume.
 
 Turn on **Pocket mode** in the live route preview or Settings before starting. Start the walk in the foreground. iOS can then keep sending location updates while locked or in another app, with a visible system location indicator. Pause, end, arrival or leaving the Walk tab stops tracking. Simulations and sound previews remain foreground-only.
 

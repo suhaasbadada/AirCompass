@@ -48,6 +48,24 @@ struct QuietStartTests {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let history = WalkHistory(directory: directory)
+        let trialHistory = WalkHistory(directory: directory.appendingPathComponent("practice"))
+        let trial = WalkSession(history: trialHistory, makeManager: { fatalError("Practice requested GPS") },
+                                directions: { _, _ in fatalError("Practice requested directions") })
+        var heard: [Cue] = []
+        let trialAudio = trial.cues.sink { heard.append($0) }
+        defer { trialAudio.cancel() }
+        trial.practice()
+        precondition(trial.practicing && trial.simulation?.speed == 5 && trial.destination == nil)
+        trial.leaveForeground(background: true)
+        trial.advanceSimulation(seconds: 100)
+        precondition(heard.isEmpty && trial.simulation?.state == .paused)
+        trial.resumeSimulation()
+        for _ in 0..<270 { trial.advanceSimulation(seconds: 0.1) }
+        precondition(heard == [.leftAhead, .leftNow, .rightAhead, .rightNow, .arrival])
+        precondition(trial.simulation?.state == .arrived && trialHistory.records.count == 1)
+        precondition(trialHistory.records[0].isSimulation)
+        trial.endSimulation()
+        precondition(!trial.practicing && trial.phase == .idle && trial.route == nil)
         let suite = UUID().uuidString
         let preferences = UserDefaults(suiteName: suite)!
         defer { preferences.removePersistentDomain(forName: suite) }

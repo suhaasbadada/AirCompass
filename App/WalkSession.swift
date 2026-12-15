@@ -27,6 +27,7 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
     @Published private(set) var results: [MKMapItem] = []
     @Published private(set) var submittedQuery: String?
     @Published private(set) var takingShortcut = false
+    @Published private(set) var practicing = false
     @Published private(set) var needsLocationSettings = false
     @Published private(set) var destination: MKMapItem?
     @Published private(set) var manualStart: MKMapItem?
@@ -424,6 +425,7 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
     }
 
     func end() {
+        practicing = false
         needsLocationSettings = false
         finishRecording(completed: false)
         submittedQuery = nil
@@ -477,6 +479,18 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
         status = message
     }
 
+    func practice() {
+        guard phase == .idle, destination == nil, let sample = WalkingRoute.practice() else { return }
+        practicing = true
+        results = []
+        submittedQuery = nil
+        preview([sample])
+        simulate()
+        if simulation == nil { end() }
+    }
+
+    private var startingSpeed: Int { practicing ? 5 : preferences.integer(forKey: "simulationSpeed") }
+
     func simulate() {
         guard phase == .preview, let route else { return }
         guard let replay = WalkSimulation(route.polyline) else {
@@ -486,7 +500,7 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
         stopListening()
         location = nil
         simulation = replay
-        replay.speed = preferences.integer(forKey: "simulationSpeed")
+        replay.speed = startingSpeed
         beginRecording()
         phase = .simulation
         status = "Following a virtual walker. No live GPS."
@@ -513,7 +527,7 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
         guard let simulation else { return }
         finishRecording(completed: false)
         simulation.restart()
-        simulation.speed = preferences.integer(forKey: "simulationSpeed")
+        simulation.speed = startingSpeed
         beginRecording()
         guidance = ""
         status = "Restarting simulation…"
@@ -521,6 +535,7 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
 
     func endSimulation() {
         guard simulation != nil else { return }
+        if practicing { end(); return }
         finishRecording(completed: false)
         simulation = nil
         guidance = ""

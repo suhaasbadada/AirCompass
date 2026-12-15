@@ -34,7 +34,7 @@ struct WalkView: View {
         case .walking: "Walking"
         case .paused: "Walk paused"
         case .arrived: "Walk complete"
-        case .simulation: "Simulation · No GPS"
+        case .simulation: session.practicing ? "Practice walk" : "Simulation · No GPS"
         }
     }
 
@@ -83,15 +83,28 @@ struct WalkView: View {
                     if session.submittedQuery == searchTerm { results }
                 } else { controls }
                 if showIntro {
-                    Text("Choose a destination to walk or rehearse indoors.")
-                        .font(.subheadline).foregroundStyle(.secondary)
+                    Button(action: session.practice) {
+                        HStack(spacing: 14) {
+                            Image(systemName: "play.circle.fill").font(.title).foregroundStyle(Color.leftInk)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("Try a practice walk").font(.headline)
+                                Text("25 seconds · No GPS or internet").font(.subheadline).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.secondary)
+                        }
+                        .multilineTextAlignment(.leading)
+                        .padding(16).background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 18))
+                    }.buttonStyle(.plain)
                     cueSamples
                 }
                 if showIntro || !planning {
                     Label(audio.status, systemImage: "headphones")
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
-                if let route = session.route, !session.replanning {
+                if session.practicing, let walk = session.simulation {
+                    practicePath(walk)
+                } else if let route = session.route, !session.replanning {
                     preview(route)
                 }
                 if session.phase == .preview {
@@ -345,8 +358,42 @@ struct WalkView: View {
                        action: session.backtrack)
                     .disabled(!walk.canBacktrack)
             }
-            Button("End simulation", action: session.endSimulation)
+            Button(session.practicing ? "Back to Walk" : "End simulation", action: session.endSimulation)
+                .frame(minHeight: 44)
         }.buttonStyle(.plain)
+    }
+
+    private func practicePath(_ walk: WalkSimulation) -> some View {
+        let fraction = min(1, max(0, walk.distance / walk.length))
+        return VStack(alignment: .leading, spacing: 12) {
+            Canvas { context, size in
+                let x = size.width / 2
+                let y = size.height - 20
+                let points = [CGPoint(x: 22, y: y), CGPoint(x: x, y: y),
+                              CGPoint(x: x, y: 20), CGPoint(x: size.width - 22, y: 20)]
+                let stroke = StrokeStyle(lineWidth: 5, lineCap: .round)
+                var walker = points[0]
+                for i in 0..<3 {
+                    let a = points[i], b = points[i + 1]
+                    let part = CGFloat(min(1, max(0, fraction * 3 - Double(i))))
+                    var path = Path()
+                    path.move(to: a)
+                    path.addLine(to: b)
+                    context.stroke(path, with: .color(.secondary.opacity(0.3)), style: stroke)
+                    if part > 0 {
+                        walker = CGPoint(x: a.x + (b.x - a.x) * part, y: a.y + (b.y - a.y) * part)
+                        context.stroke(path.trimmedPath(from: 0, to: part), with: .color(.leftInk), style: stroke)
+                    }
+                }
+                context.draw(Image(systemName: "flag.checkered"), at: points[3])
+                context.fill(Path(ellipseIn: CGRect(x: walker.x - 9, y: walker.y - 9, width: 18, height: 18)),
+                             with: .color(.rightInk))
+            }
+            .frame(height: 134).background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 18))
+            .accessibilityHidden(true)
+            Text("Left, then right, then arrival. One pulse means ahead. Two means turn now.")
+                .font(.subheadline).foregroundStyle(.secondary)
+        }
     }
 
     private func action(

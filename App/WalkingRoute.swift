@@ -15,6 +15,19 @@ struct WalkingRoute: Identifiable {
     let tracker: RouteTracker
     let firstCue: FirstCue?
 
+    // Synthetic coordinates for a schematic only. Never submit these to Maps.
+    static func practice() -> WalkingRoute? {
+        let step = 60.0 / 111_195
+        let points = [
+            CLLocationCoordinate2D(latitude: 0, longitude: 0),
+            CLLocationCoordinate2D(latitude: 0, longitude: step),
+            CLLocationCoordinate2D(latitude: step, longitude: step),
+            CLLocationCoordinate2D(latitude: step, longitude: 2 * step)
+        ]
+        return WalkingRoute(polyline: MKPolyline(coordinates: points, count: points.count),
+                            distance: 180, expectedTravelTime: 180 / 1.4)
+    }
+
     @MainActor static func directions(from start: MKMapItem, to destination: MKMapItem) async throws -> [WalkingRoute] {
         let request = MKDirections.Request()
         request.source = start
