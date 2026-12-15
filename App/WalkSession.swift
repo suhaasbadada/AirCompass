@@ -39,14 +39,17 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
 
     private let history: WalkHistory
     private let preferences: UserDefaults
+    private let makeManager: () -> CLLocationManager
     private var recorder: WalkRecorder?
     // Real time is monotonic. Rehearsals record the virtual walk, independent
     // of playback speed and time spent paused or off screen.
     private var clock: TimeInterval { simulation?.elapsed ?? ProcessInfo.processInfo.systemUptime }
 
-    init(history: WalkHistory, preferences: UserDefaults = .standard) {
+    init(history: WalkHistory, preferences: UserDefaults = .standard,
+         makeManager: @escaping () -> CLLocationManager = { CLLocationManager() }) {
         self.history = history
         self.preferences = preferences
+        self.makeManager = makeManager
         super.init()
     }
 
@@ -76,10 +79,11 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
     }
     var choosingStart: Bool { destination != nil && (phase == .idle || phase == .searching) }
     var waitingForStart: Bool { phase == .routing && manualStart == nil && location == nil }
+    var replanning: Bool { phase == .routing && route != nil }
 
     // Searching for both endpoints and simulating require no location manager.
     private lazy var manager: CLLocationManager = {
-        let manager = CLLocationManager()
+        let manager = makeManager()
         manager.delegate = self
         manager.desiredAccuracy = kCLLocationAccuracyBest
         manager.activityType = .fitness
@@ -129,7 +133,7 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
     }
 
     func searchForStart() {
-        guard phase == .origin || waitingForStart else { return }
+        guard phase == .origin || (waitingForStart && !replanning) else { return }
         stopListening()
         phase = .idle
         status = "Search for a starting point for the simulation."
@@ -139,6 +143,22 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
         guard phase == .origin else { return }
         phase = .routing
         checkPermission()
+    }
+
+    func replan() {
+        guard phase == .walking || phase == .paused, destination != nil else { return }
+        pause()
+        // Retain the paused route and recorder until a replacement is available.
+        phase = .routing
+        checkPermission()
+    }
+
+    func cancelRequest() {
+        if replanning {
+            fail("New route canceled. Your original walk is paused.")
+        } else {
+            end()
+        }
     }
 
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
@@ -238,11 +258,16 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
     }
 
     func preview(_ routes: [WalkingRoute]) {
-        choices = WalkingRoute.choices(routes)
-        guard let fastest = choices.first else {
+        let options = WalkingRoute.choices(routes)
+        guard let fastest = options.first else {
             fail("No supported walking routes. Try another destination.")
             return
         }
+        if replanning {
+            stopListening()
+            finishRecording(completed: false)
+        }
+        choices = options
         route = fastest
         phase = .preview
         status = manualStart == nil ? "Check the route and headphones. Simulate indoors or start a live walk."
@@ -279,7 +304,7 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
 
     func leaveScreen() {
         pause()
-        if phase == .searching || phase == .routing { end() }
+        if phase == .searching || phase == .routing { cancelRequest() }
     }
 
     func end() {
@@ -315,9 +340,15 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
     }
 
     private func fail(_ message: String) {
-        finishRecording(completed: false)
         stopListening()
         request?.cancel()
+        if replanning {
+            location = nil
+            phase = .paused
+            status = message
+            return
+        }
+        finishRecording(completed: false)
         manualStart = nil
         choices = []
         location = nil
@@ -410,7 +441,8 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
         case AIRCOMPASS_ROUTE_AMBIGUOUS:
             status = "Two parts of the route are too close to tell apart. Check the map. Cues are silent."
         case AIRCOMPASS_ROUTE_OFF_ROUTE:
-            status = "Off route. Return to the line or end this walk to plan another. Cues are silent."
+            status = simulation == nil ? "Off route. Return to the line or find a new route from here. Cues are silent."
+                : "Off route. Cues are silent."
         case AIRCOMPASS_ROUTE_TRACKING:
             status = "Following the walking route."
             let distance = DistanceUnits.current.format(Double(progress.distance_meters))

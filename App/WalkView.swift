@@ -83,7 +83,7 @@ struct WalkView: View {
                     Label(audio.status, systemImage: "headphones")
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
-                if let route = session.route {
+                if let route = session.route, !session.replanning {
                     preview(route)
                 }
                 if session.phase == .preview {
@@ -284,9 +284,17 @@ struct WalkView: View {
                 }
                 action("End walk", "stop.fill", orange, session.end)
             }
+            Button(action: session.replan) {
+                Label("Find a new route from here", systemImage: "arrow.triangle.turn.up.right.diamond")
+                    .frame(minHeight: 44)
+            }
+            Text("Keeps your destination. A new route ends this leg and opens a preview.")
+                .font(.footnote).foregroundStyle(.secondary)
         case .searching, .routing:
-            if session.waitingForStart { Button("Search for a start instead", action: session.searchForStart) }
-            action("Cancel", "xmark", orange, session.end)
+            if session.waitingForStart && !session.replanning {
+                Button("Search for a start instead", action: session.searchForStart)
+            }
+            action(session.replanning ? "Keep original route" : "Cancel", "xmark", orange, session.cancelRequest)
         case .arrived: action("Finish walk", "checkmark", blue, session.end)
         case .idle: EmptyView()
         }

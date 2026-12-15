@@ -106,7 +106,7 @@ Open **History → Walks** or **Rehearsals** and select a session. Left cues ris
 - **Walking back** requires at least four distinct decreases in route progress spanning 18 m or more over 8–35 seconds. Only precise fixes (accuracy within 5 m) close to the route count. Pauses, unreliable fixes and gaps over five seconds break the sequence. Phone or head orientation is never used.
 - Off-route or ambiguous positions suppress cues. On crossings and out-and-back routes, GPS may not distinguish the legs. The app reports uncertainty rather than guessing a direction. Arrival plays once after two consecutive reliable fixes within 8 m of the end.
 
-This is experimental. Closely spaced turns, overlapping paths, curves and GPS drift can produce missed or incorrect cues. It doesn’t reroute automatically: end the walk and plan again. Actual timing and audio coexistence still need field testing.
+This is experimental. Closely spaced turns, overlapping paths, curves and GPS drift can produce missed or incorrect cues. To reroute manually, tap **Find a new route from here** during a live or paused walk. AirCompass pauses the current leg and requests a fresh location for the same destination. Cancel or a failed lookup leaves the original walk paused and resumable. A successful lookup ends that leg, applies your history preferences and opens a fresh preview. Tap **Start walk** to continue. Actual timing and audio coexistence still need field testing.
 
 ## Run the checks
 

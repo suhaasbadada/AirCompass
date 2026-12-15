@@ -1,6 +1,14 @@
 import Combine
 import MapKit
 
+private final class TestLocationManager: CLLocationManager {
+    private(set) var listening = false
+    override var authorizationStatus: CLAuthorizationStatus { .authorizedAlways }
+    override var accuracyAuthorization: CLAccuracyAuthorization { .fullAccuracy }
+    override func startUpdatingLocation() { listening = true }
+    override func stopUpdatingLocation() { listening = false }
+}
+
 @main
 struct QuietStartTests {
     @MainActor static func main() {
@@ -101,6 +109,32 @@ struct QuietStartTests {
         precondition(DistanceUnits.imperial.format(1609.344) == "1 mi")
         precondition(DistanceUnits.imperial.format(10, accuracy: true) == "33 ft")
         precondition(DistanceUnits.metric.format(1000) == "1 km")
-        print("Quiet Start forecasts, route selection, cue order and saved rehearsal lifecycle passed")
+        let manager = TestLocationManager()
+        let live = WalkSession(history: history, preferences: preferences, makeManager: { manager })
+        let destination = MKMapItem.forCurrentLocation()
+        live.select(destination)
+        live.preview([fast, quiet])
+        live.start()
+        live.leaveForeground(background: true)
+        precondition(live.pocketMode && manager.listening)
+        live.replan()
+        precondition(live.replanning && !live.pocketMode && live.destination === destination)
+        live.cancelRequest()
+        precondition(live.phase == .paused && !manager.listening && live.route?.id == fast.id)
+        live.replan()
+        live.preview([])
+        precondition(live.phase == .paused && live.choices.count == 2 && live.route?.id == fast.id)
+        preferences.set(false, forKey: "pocketMode")
+        live.start()
+        live.leaveForeground(background: true)
+        precondition(live.phase == .paused && !manager.listening)
+        live.replan()
+        live.locationManager(manager, didFailWithError: CLError(.network))
+        precondition(live.phase == .paused && live.destination === destination && !manager.listening)
+        live.replan()
+        live.preview([quiet])
+        precondition(live.phase == .preview && live.route?.id == quiet.id && live.destination === destination)
+        live.end()
+        print("Quiet Start, simulation, protected history, Pocket mode and manual rerouting passed")
     }
 }
