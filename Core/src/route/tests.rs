@@ -141,6 +141,39 @@ fn drift_and_reentry_do_not_replay_or_reverse_cues() {
 }
 
 #[test]
+fn isolated_outgoing_fix_preserves_the_approach_and_next_turn() {
+    for overshoot in [8., 3.] {
+        let mut route =
+            AirCompassRoute::new(&[p(0., 0.), p(60., 0.), p(60., 15.), p(110., 15.)]).unwrap();
+        assert_eq!(route.update(p(45., 0.), 4., 1.).sound, LEFT_AHEAD);
+        route.update(p(53., 0.), 10., 1.);
+        let noise = route.update(p(60., overshoot), 8., 1.);
+        assert_eq!((noise.side, noise.sound), (NO_SIDE, NONE));
+        assert!((route.along - 53.).abs() < 0.01);
+
+        let approach = route.update(p(55., 0.), 4., 1.);
+        assert_eq!((approach.side, approach.sound), (LEFT, LEFT_NOW));
+        assert!((approach.distance_meters - 5.).abs() < 0.01);
+        assert_eq!(route.update(p(60., 3.), 4., 1.).sound, NONE);
+        let next = route.update(p(60., 8.), 4., 1.);
+        assert_eq!((next.side, next.sound), (RIGHT, RIGHT_NOW));
+        assert!((next.distance_meters - 7.).abs() < 0.01);
+    }
+}
+
+#[test]
+fn consecutive_outgoing_fixes_confirm_a_turn_even_without_a_now_cue() {
+    let mut route = walk();
+    assert_eq!(route.update(p(45., 0.), 4., 1.).sound, LEFT_AHEAD);
+    assert_eq!(route.update(p(60., 2.), 4., 1.).sound, NONE);
+    assert_eq!(route.update(p(60., 4.), 4., 1.).sound, NONE);
+    assert!((route.along - 64.).abs() < 0.01);
+    let drift = route.update(p(59., 0.), 4., 1.);
+    assert_eq!((drift.side, drift.sound), (NO_SIDE, NONE));
+    assert_eq!(route.update(p(60., 25.), 4., 1.).sound, RIGHT_AHEAD);
+}
+
+#[test]
 fn past_corner_drift_does_not_display_a_completed_turn() {
     let mut route = walk();
     route.update(p(30., 0.), 3., 1.);
@@ -155,6 +188,24 @@ fn past_corner_drift_does_not_display_a_completed_turn() {
     }
     let next = route.update(p(60., 27.), 3., 1.);
     assert_eq!((next.side, next.sound), (RIGHT, RIGHT_AHEAD));
+}
+
+#[test]
+fn shortcut_fixes_straddling_a_corner_do_not_confirm_the_crossing() {
+    let mut route = walk();
+    route.update(p(20., 0.), 4., 1.);
+    silent(route.shortcut(p(55., 0.), 4., 0.), UNCERTAIN);
+    silent(route.shortcut(p(60., 3.), 4., 1.), UNCERTAIN);
+    assert!((route.along - 20.).abs() < 0.01);
+    assert_eq!(route.shortcut(p(56., 0.), 4., 1.).sound, LEFT_NOW);
+}
+
+#[test]
+fn confirming_the_last_corner_can_also_confirm_arrival() {
+    let mut route = AirCompassRoute::new(&[p(0., 0.), p(40., 0.), p(40., 12.)]).unwrap();
+    assert_eq!(route.update(p(30., 0.), 4., 1.).sound, LEFT_AHEAD);
+    silent(route.update(p(40., 5.), 4., 1.), UNCERTAIN);
+    assert_eq!(route.update(p(40., 6.), 4., 1.).sound, ARRIVAL);
 }
 
 #[test]
