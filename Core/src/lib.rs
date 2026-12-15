@@ -1,5 +1,7 @@
 use std::{f64::consts::TAU, mem::MaybeUninit, slice};
 
+mod route;
+
 const RATE: u32 = 48_000;
 const PULSE: u32 = RATE * 260 / 1000;
 const SPACING: u32 = RATE * 320 / 1000;

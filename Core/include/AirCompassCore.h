@@ -1,5 +1,6 @@
 #pragma once
 #include <stdint.h>
+#include "AirCompassRoute.h"
 
 uint32_t aircompass_sample_rate(void);
 

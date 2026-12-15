@@ -22,6 +22,8 @@ jobs:
       - run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
       - run: sh render.sh
       - run: python3 tests/sound.py
+      - run: sh Tools/build-mac.sh App/RouteTracker.swift tests/WalkReplay.swift -o .build/replay
+      - run: .build/replay
       - run: brew install xcodegen
       - run: xcodegen generate
       - run: xcodebuild -project AirCompass.xcodeproj -scheme AirCompass -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
