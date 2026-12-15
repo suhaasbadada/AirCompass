@@ -370,6 +370,7 @@ struct WalkView: View {
             WalkReadiness(start: session.location, isLive: session.manualStart == nil, pocketMode: $pocketMode)
             if session.manualStart == nil {
                 action("Start walk", "figure.walk", blue, session.start)
+                    .disabled(session.needsLocationSettings)
             }
             action("Simulate Walk", "play.circle.fill", orange, session.simulate)
             Button("Change destination", action: session.end)
@@ -631,6 +632,10 @@ private struct WalkReadiness: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
+            if audio.needsAudioCheck {
+                Label("Check audio before starting", systemImage: "exclamationmark.triangle.fill")
+                    .font(.headline).foregroundStyle(Color.rightInk)
+            }
             Label(audio.status, systemImage: "headphones")
                 .font(.subheadline).fixedSize(horizontal: false, vertical: true)
             let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout())

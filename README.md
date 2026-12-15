@@ -89,6 +89,8 @@ Before starting, use **Test left** and **Test right** directly in route preview.
 
 ### Pocket mode · experimental
 
+Route preview flags unavailable audio and checks whether a live walk has precise location permission without restarting GPS. If permission changes, you can still simulate or open Settings to restore access. After entering or leaving a shortcut, or after a GPS error, only new readings count toward guidance and arrival.
+
 If GPS goes stale, AirCompass clears the previous direction and location marker and waits for a fresh match. If location permission is revoked, the walk pauses. Open location settings, select **While Using the App** and **Precise Location**, then return and resume.
 
 Turn on **Pocket mode** in the live route preview or Settings before starting. Start the walk in the foreground. iOS can then keep sending location updates while locked or in another app, with a visible system location indicator. Pause, end, arrival or leaving the Walk tab stops tracking. Simulations and sound previews remain foreground-only.
