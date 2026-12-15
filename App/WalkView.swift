@@ -11,8 +11,12 @@ struct WalkView: View {
     @AppStorage("pocketMode") private var pocketMode = false
     @EnvironmentObject private var audio: CuePlayer
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openURL) private var openURL
     @State private var query = ""
     @State private var camera: MapCameraPosition = .automatic
+    @State private var following = false
+    @State private var lastCenter: CLLocation?
+    @State private var confirmEnd = false
     @FocusState private var editing: Bool
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -33,7 +37,7 @@ struct WalkView: View {
         case .walking: "Walking"
         case .paused: "Walk paused"
         case .arrived: "Walk complete"
-        case .simulation: "Simulation · No GPS"
+        case .simulation: session.practicing ? "Practice walk" : "Simulation · No GPS"
         }
     }
 
@@ -61,7 +65,7 @@ struct WalkView: View {
                 }
                 if planning { searchField }
                 if !session.guidance.isEmpty {
-                    Label(session.guidance, systemImage: session.guidanceSymbol).font(.title.bold())
+                    guidance
                 }
                 if !planning || session.submittedQuery == searchTerm {
                     HStack(alignment: .firstTextBaseline) {
@@ -69,6 +73,13 @@ struct WalkView: View {
                             ProgressView().accessibilityHidden(true)
                         }
                         Text(session.status)
+                            .font(session.phase == .preview ? .subheadline : .body)
+                    }
+                }
+                if session.needsLocationSettings, let settings = URL(string: UIApplication.openSettingsURLString) {
+                    Button { openURL(settings) } label: {
+                        Label("Open location settings", systemImage: "gearshape")
+                            .frame(minHeight: 44)
                     }
                 }
                 if session.phase == .idle {
@@ -76,16 +87,37 @@ struct WalkView: View {
                     if session.submittedQuery == searchTerm { results }
                 } else { controls }
                 if showIntro {
-                    Text("Choose a destination to walk or rehearse indoors.")
-                        .font(.subheadline).foregroundStyle(.secondary)
+                    Button(action: session.practice) {
+                        HStack(spacing: 14) {
+                            Image(systemName: "play.circle.fill").font(.title).foregroundStyle(Color.leftInk)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("Try a practice walk").font(.headline)
+                                Text("25 seconds · No GPS or internet").font(.subheadline).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.secondary)
+                        }
+                        .multilineTextAlignment(.leading)
+                        .padding(16).background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 18))
+                    }.buttonStyle(.plain)
                     cueSamples
                 }
-                if showIntro || !planning {
+                if showIntro || (!planning && session.phase != .preview) {
                     Label(audio.status, systemImage: "headphones")
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
-                if let route = session.route, !session.replanning {
+                if session.practicing, let walk = session.simulation {
+                    practicePath(walk)
+                } else if let route = session.route, !session.replanning {
                     preview(route)
+                }
+                if session.phase == .walking || session.phase == .paused {
+                    Button(action: session.replan) {
+                        Label("Find a new route from here", systemImage: "arrow.triangle.turn.up.right.diamond")
+                            .frame(minHeight: 44)
+                    }
+                    Text("Keeps your destination. A new route ends this leg and opens a preview.")
+                        .font(.footnote).foregroundStyle(.secondary)
                 }
                 if session.phase == .preview {
                     Text("One pulse means ahead. A quick double means turn now.")
@@ -98,7 +130,18 @@ struct WalkView: View {
         .scrollDismissesKeyboard(.interactively)
         .background(Color.walkBackground.ignoresSafeArea())
         .onAppear { audio.checkOutput() }
-        .onChange(of: session.route?.id) { _, _ in camera = .automatic }
+        .onChange(of: session.route?.id) { _, _ in
+            if following, let fix = session.location { center(fix) }
+            else { camera = .automatic }
+        }
+        .onChange(of: camera.positionedByUser) { _, manual in
+            if manual { following = false }
+        }
+        .onChange(of: session.location) { _, fix in
+            guard following, scenePhase == .active, let fix, fix.horizontalAccuracy <= 30 else { return }
+            if let lastCenter, lastCenter.distance(from: fix) < 20 { return }
+            center(fix)
+        }
         .onChange(of: session.takingShortcut) { _, active in
             if active { audio.stop("Shortcut started.") }
         }
@@ -120,6 +163,8 @@ struct WalkView: View {
             if state == .paused || state == .unsupported { audio.stop("Simulation audio stopped.") }
         }
         .onChange(of: session.phase) { previous, current in
+            if current == .walking && previous != .paused { following = true; lastCenter = nil }
+            if current == .preview || current == .idle { following = false; camera = .automatic }
             if previous == .simulation || previous == .arrived || (previous == .walking && current != .arrived) {
                 audio.stop("Walking cues stopped.")
             }
@@ -135,6 +180,33 @@ struct WalkView: View {
             }
             session.leaveScreen()
         }
+    }
+
+    private func center(_ fix: CLLocation) {
+        lastCenter = fix
+        camera = .region(MKCoordinateRegion(center: fix.coordinate, latitudinalMeters: 220, longitudinalMeters: 220))
+    }
+
+    private var guidance: some View {
+        let ink: Color = switch session.guidanceSymbol {
+        case Cue.leftAhead.symbol: .leftInk
+        case Cue.rightAhead.symbol: .rightInk
+        case Cue.uTurn.symbol: .pink
+        default: .primary
+        }
+        return VStack(alignment: .leading, spacing: 12) {
+            Label(session.guidance, systemImage: session.guidanceSymbol)
+                .font(.system(.title, design: .rounded, weight: .bold))
+                .foregroundStyle(ink).accessibilityAddTraits(.isHeader)
+            if let left = session.remaining {
+                ProgressView(value: left.fractionComplete)
+                    .tint(ink).accessibilityLabel("Route progress")
+                Text("\(units.format(left.meters)) remaining · ~\(max(1, Int(ceil(left.seconds / 60)))) min")
+                    .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16).background(ink.opacity(0.07), in: RoundedRectangle(cornerRadius: 18))
     }
 
     private func search() {
@@ -264,11 +336,11 @@ struct WalkView: View {
             Button("Change destination", action: session.end)
         case .preview:
             quietStart
+            if let route = session.route {
+                OpeningSounds(route: route).id(route.id)
+            }
+            WalkReadiness(start: session.location, isLive: session.manualStart == nil, pocketMode: $pocketMode)
             if session.manualStart == nil {
-                Toggle("Pocket mode", isOn: $pocketMode)
-                Text(pocketMode ? "Keep GPS and turn sounds active when locked or using another app. Pause or end to stop."
-                     : "Locking your phone or switching apps pauses this walk.")
-                    .font(.footnote).foregroundStyle(.secondary)
                 action("Start walk", "figure.walk", blue, session.start)
             }
             action("Simulate Walk", "play.circle.fill", orange, session.simulate)
@@ -287,19 +359,17 @@ struct WalkView: View {
                 } else {
                     action("Resume", "play.fill", blue, session.start)
                 }
-                action("End walk", "stop.fill", orange, session.end)
+                action("End walk", "stop.fill", orange) { confirmEnd = true }
+                    .confirmationDialog("End this walk?", isPresented: $confirmEnd, titleVisibility: .visible) {
+                        Button("End walk", role: .destructive, action: session.end)
+                        Button("Cancel", role: .cancel) {}
+                    }
             }
             if session.phase == .walking {
                 action(session.takingShortcut ? "Resume navigation" : "Taking a shortcut",
                        session.takingShortcut ? "location.fill" : "point.topleft.down.to.point.bottomright.curvepath",
                        .mint, session.toggleShortcut)
             }
-            Button(action: session.replan) {
-                Label("Find a new route from here", systemImage: "arrow.triangle.turn.up.right.diamond")
-                    .frame(minHeight: 44)
-            }
-            Text("Keeps your destination. A new route ends this leg and opens a preview.")
-                .font(.footnote).foregroundStyle(.secondary)
         case .searching, .routing:
             if session.waitingForStart && !session.replanning {
                 Button("Search for a start instead", action: session.searchForStart)
@@ -338,8 +408,42 @@ struct WalkView: View {
                        action: session.backtrack)
                     .disabled(!walk.canBacktrack)
             }
-            Button("End simulation", action: session.endSimulation)
+            Button(session.practicing ? "Back to Walk" : "End simulation", action: session.endSimulation)
+                .frame(minHeight: 44)
         }.buttonStyle(.plain)
+    }
+
+    private func practicePath(_ walk: WalkSimulation) -> some View {
+        let fraction = min(1, max(0, walk.distance / walk.length))
+        return VStack(alignment: .leading, spacing: 12) {
+            Canvas { context, size in
+                let x = size.width / 2
+                let y = size.height - 20
+                let points = [CGPoint(x: 22, y: y), CGPoint(x: x, y: y),
+                              CGPoint(x: x, y: 20), CGPoint(x: size.width - 22, y: 20)]
+                let stroke = StrokeStyle(lineWidth: 5, lineCap: .round)
+                var walker = points[0]
+                for i in 0..<3 {
+                    let a = points[i], b = points[i + 1]
+                    let part = CGFloat(min(1, max(0, fraction * 3 - Double(i))))
+                    var path = Path()
+                    path.move(to: a)
+                    path.addLine(to: b)
+                    context.stroke(path, with: .color(.secondary.opacity(0.3)), style: stroke)
+                    if part > 0 {
+                        walker = CGPoint(x: a.x + (b.x - a.x) * part, y: a.y + (b.y - a.y) * part)
+                        context.stroke(path.trimmedPath(from: 0, to: part), with: .color(.leftInk), style: stroke)
+                    }
+                }
+                context.draw(Image(systemName: "flag.checkered"), at: points[3])
+                context.fill(Path(ellipseIn: CGRect(x: walker.x - 9, y: walker.y - 9, width: 18, height: 18)),
+                             with: .color(.rightInk))
+            }
+            .frame(height: 134).background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 18))
+            .accessibilityHidden(true)
+            Text("Left, then right, then arrival. One pulse means ahead. Two means turn now.")
+                .font(.subheadline).foregroundStyle(.secondary)
+        }
     }
 
     private func action(
@@ -410,7 +514,9 @@ struct WalkView: View {
         let duration = Duration.seconds(route.expectedTravelTime)
             .formatted(.units(allowed: [.hours, .minutes], width: .abbreviated))
         return VStack(alignment: .leading, spacing: 8) {
-            Text("\(distance) · \(duration)").font(.headline)
+            if session.phase == .preview {
+                Text("\(distance) · \(duration)").font(.headline)
+            }
             Map(position: $camera, interactionModes: [.pan, .zoom]) {
                 MapPolyline(route.polyline).stroke(blue, lineWidth: 5)
                 if let destination = session.destination {
@@ -420,8 +526,12 @@ struct WalkView: View {
                     Marker("Simulated", systemImage: "figure.walk", coordinate: walk.coordinate)
                         .tint(orange)
                 } else if let location {
-                    Marker("Your location", systemImage: "location.fill", coordinate: location.coordinate)
+                    Marker(session.phase == .preview ? "Starting point" : "Your location",
+                           systemImage: session.phase == .preview ? "mappin" : "location.fill",
+                           coordinate: location.coordinate)
                         .tint(blue)
+                } else if let start = session.manualStart {
+                    Marker(item: start).tint(blue)
                 }
             }
             .id(route.id)
@@ -430,22 +540,104 @@ struct WalkView: View {
                 VStack(spacing: 4) {
                     if let coordinate = session.simulation?.coordinate ?? location?.coordinate {
                         Button {
-                            camera = .region(MKCoordinateRegion(center: coordinate,
-                                latitudinalMeters: 220, longitudinalMeters: 220))
+                            following = session.phase == .walking
+                            center(CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude))
                         } label: {
-                            Image(systemName: "location.fill").frame(width: 44, height: 44)
-                        }.accessibilityLabel("Center on walker")
+                            Image(systemName: following ? "location.fill" : "location").frame(width: 44, height: 44)
+                        }.accessibilityLabel(session.phase == .walking ? "Follow walker"
+                                             : session.phase == .preview ? "Center on start" : "Center on walker")
+                            .accessibilityAddTraits(following ? .isSelected : [])
                     }
-                    Button { camera = .automatic } label: {
+                    Button { following = false; camera = .automatic } label: {
                         Image(systemName: "arrow.up.left.and.arrow.down.right").frame(width: 44, height: 44)
                     }.accessibilityLabel("Show whole route")
                 }.background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14)).padding(10)
             }
             .clipShape(RoundedRectangle(cornerRadius: 16))
-            if let location {
+            if let location, session.phase == .walking {
                 Text("Location accuracy: ±\(units.format(location.horizontalAccuracy, accuracy: true))")
                     .font(.subheadline).foregroundStyle(.secondary)
             }
+        }
+    }
+}
+
+private struct WalkReadiness: View {
+    let start: CLLocation?
+    let isLive: Bool
+    @Binding var pocketMode: Bool
+    @EnvironmentObject private var audio: CuePlayer
+    @AppStorage("distanceUnits") private var units = DistanceUnits.metric
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label(audio.status, systemImage: "headphones")
+                .font(.subheadline).fixedSize(horizontal: false, vertical: true)
+            if isLive {
+                Divider()
+                if let start {
+                    let accuracy = units.format(start.horizontalAccuracy, accuracy: true)
+                    let limit = units.format(10, accuracy: true)
+                    Label("Starting fix ±\(accuracy)", systemImage: "location.circle")
+                        .font(.subheadline.weight(.medium))
+                    Text("GPS checks again when you start. Cues wait for ±\(limit) or better and a clear route match.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                } else {
+                    Label("GPS will check your position when you start.", systemImage: "location.circle")
+                        .font(.subheadline)
+                }
+                Toggle("Pocket mode", isOn: $pocketMode)
+                Text(pocketMode ? "GPS and cues stay active when locked. Pause or end to stop."
+                     : "Locking your phone or switching apps pauses guidance.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        .padding(16)
+        .background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 18))
+    }
+}
+
+private struct OpeningSounds: View {
+    let route: WalkingRoute
+    @EnvironmentObject private var audio: CuePlayer
+    @State private var excerpt: [WalkEvent] = []
+
+    private var playing: Bool { audio.playingSoundprint == route.id }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if !excerpt.isEmpty {
+                Button {
+                    if playing { audio.stop("Preview stopped.") }
+                    else { audio.playExcerpt(excerpt, id: route.id) }
+                } label: {
+                    HStack(spacing: 10) {
+                        Label(playing ? "Stop preview" : "Listen ahead",
+                              systemImage: playing ? "stop.circle.fill" : "waveform.circle.fill")
+                            .font(.headline)
+                        Spacer()
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 6) {
+                                ForEach(excerpt.indices, id: \.self) { i in
+                                    Image(systemName: excerpt[i].cue.symbol).font(.footnote)
+                                }
+                            }
+                            Image(systemName: "waveform")
+                        }.accessibilityHidden(true)
+                    }
+                    .frame(minHeight: 44)
+                }
+                .accessibilityHint(excerpt.map { $0.cue.name }.joined(separator: ", "))
+                Text("Opening cues with the quiet stretches shortened.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        .task {
+            let sounds = await route.openingSounds()
+            if !Task.isCancelled { excerpt = sounds }
+        }
+        .onDisappear {
+            if playing { audio.stop("Preview stopped.") }
         }
     }
 }

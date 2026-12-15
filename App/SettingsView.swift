@@ -83,6 +83,14 @@ struct SettingsView: View {
                 } footer: {
                     Text("Turn off saving to skip new sessions and any session you finish while off. Existing Soundprints stay on this iPhone. Delete them in History.")
                 }
+                Section("About") {
+                    if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+                       let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String {
+                        LabeledContent("AirCompass", value: "\(version) (\(build))")
+                    }
+                    Text("Walk history stays on this iPhone. Search and directions use Apple Maps. Practice walks use a built-in route.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
             }
             .scrollContentBackground(.hidden)
             .background(Color.walkBackground)

@@ -36,6 +36,7 @@ struct HistoryReplay {
         history.clear(simulated: true)
         precondition(WalkHistory(directory: directory).records.isEmpty)
         try failures(directory, file, walk, simulation)
+        try pendingRecovery(directory, file, walk, simulation)
         retention(directory)
         print("Synthetic walk history replay passed")
     }
@@ -133,6 +134,53 @@ struct HistoryReplay {
         history.clear(simulated: false)
         precondition(history.error == nil && history.records == [simulation])
         history.clear(simulated: true)
+    }
+
+    static func pendingRecovery(_ directory: URL, _ file: URL, _ walk: WalkRecord, _ simulation: WalkRecord) throws {
+        var unlocked = true
+        let history = WalkHistory(directory: directory) { unlocked }
+        history.add(walk)
+        let original = try Data(contentsOf: file)
+        unlocked = false
+        history.add(simulation)
+        history.add(simulation)
+        history.flushPending()
+        precondition(history.records == [walk] && history.error == nil)
+
+        unlocked = true
+        if getuid() != 0 {
+            try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
+            history.flushPending()
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+            let preserved = try Data(contentsOf: file)
+            precondition(history.error != nil && history.records == [walk] && preserved == original)
+        }
+        history.flushPending()
+        precondition(history.error == nil && history.records == [simulation, walk])
+        let reopened = WalkHistory(directory: directory)
+        precondition(reopened.records == [simulation, walk])
+        reopened.delete(simulation.id)
+        history.flushPending()
+        precondition(WalkHistory(directory: directory).records == [walk])
+
+        // A successful delete or clear before retry must also cancel matching arrivals.
+        let survivor = WalkRecorder(simulated: false, startedAt: start, now: 0).finish(completed: true, at: 5)!
+        unlocked = false
+        history.add(walk)
+        history.add(simulation)
+        history.add(survivor)
+        unlocked = true
+        let future = Data(#"{"version":2,"records":[]}"#.utf8)
+        try future.write(to: file)
+        history.flushPending()
+        let preserved = try Data(contentsOf: file)
+        precondition(history.error != nil && preserved == future)
+        try original.write(to: file)
+        history.delete(walk.id)
+        history.clear(simulated: true)
+        history.flushPending()
+        precondition(history.error == nil && WalkHistory(directory: directory).records == [survivor])
+        history.clear(simulated: false)
     }
 
     static func retention(_ directory: URL) {

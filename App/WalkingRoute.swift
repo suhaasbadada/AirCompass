@@ -15,6 +15,37 @@ struct WalkingRoute: Identifiable {
     let tracker: RouteTracker
     let firstCue: FirstCue?
 
+    // Synthetic coordinates for a schematic only. Never submit these to Maps.
+    static func practice() -> WalkingRoute? {
+        let step = 60.0 / 111_195
+        let points = [
+            CLLocationCoordinate2D(latitude: 0, longitude: 0),
+            CLLocationCoordinate2D(latitude: 0, longitude: step),
+            CLLocationCoordinate2D(latitude: step, longitude: step),
+            CLLocationCoordinate2D(latitude: step, longitude: 2 * step)
+        ]
+        return WalkingRoute(polyline: MKPolyline(coordinates: points, count: points.count),
+                            distance: 180, expectedTravelTime: 180 / 1.4)
+    }
+
+    // Use an isolated tracker: listening must not advance the real walk.
+    // Bound both virtual time and segment scans, including dense map geometry.
+    @MainActor func openingSounds() async -> [WalkEvent] {
+        guard let preview = WalkSimulation(polyline) else { return [] }
+        let seconds = min(600, 1_000_000 / polyline.pointCount)
+        var events: [WalkEvent] = []
+        while preview.state == .playing, events.count < 6, preview.elapsed < Double(seconds) {
+            guard !Task.isCancelled else { return [] }
+            let slice = min(12.0, Double(seconds) - preview.elapsed)
+            guard let progress = preview.advance(seconds: slice) else { break }
+            if let cue = progress.cue {
+                events.append(WalkEvent(cue: cue, offset: preview.elapsed))
+            }
+            await Task.yield()
+        }
+        return events
+    }
+
     @MainActor static func directions(from start: MKMapItem, to destination: MKMapItem) async throws -> [WalkingRoute] {
         let request = MKDirections.Request()
         request.source = start

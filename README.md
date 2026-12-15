@@ -8,6 +8,8 @@
 
 ## What am I listening for?
 
+**First time on iPhone?** Open **Walk → Try a practice walk**. In about 25 seconds you’ll hear a left approach, left turn, right approach, right turn and arrival. The schematic uses a synthetic path and the same tracking and audio as a real walk. It never requests location, map tiles or directions. Practice starts at 5×, pauses when you leave Walk and counts only as a rehearsal if saving is enabled.
+
 Put on stereo headphones at a comfortable volume. The clip plays each cue once, one second apart:
 
 | Time | Cue | Meaning |
@@ -63,6 +65,8 @@ Want to hear the end of a podcast before the first turn? The preview estimates *
 
 Rust locates the first planned cue window on the route. AirCompass scales that distance by Apple Maps’ estimated walking pace. On a straight route the first signal may be arrival. Overlapping paths can prevent an estimate. Quiet Start never mutes guidance: walking speed, GPS quality and unplanned warnings can change the timing.
 
+**Listen ahead** plays up to six predicted opening cues on stereo headphones with quiet gaps shortened. It uses a separate simulated walker, not live GPS, and never creates a History entry or consumes real guidance. It looks up to ten walking minutes ahead, less on dense routes. The control appears only when the preview finds cues. Pick another route to hear its opening instead. Use **Simulate Walk** for the full rehearsal.
+
 ### Simulate a walk indoors
 
 1. In **Walk**, search for a destination and select it. Choose **Search for a start** and pick a starting place. Apple Maps supplies a real walking route between the two places without a GPS fix. If you're already waiting for GPS, tap **Search for a start instead**.
@@ -77,7 +81,11 @@ Rust locates the first planned cue window on the route. AirCompass scales that d
 3. Tap **Start walk** on a familiar path. Look for distance to the next turn, location accuracy and headphone status. Live cues require estimated accuracy of ±10 m or better and a clear match to the route. Try open sky if the estimate is poor. Don’t rely on the prototype to cross streets.
 4. Try **Pause → Resume**, switching tabs and disconnecting headphones. Switching tabs pauses tracking; resume explicitly. Without headphones, check that the app reports the problem rather than playing through the phone. **End walk** clears the route.
 
+The live turn card estimates remaining distance and time from matched progress and Apple Maps’ route estimate. It hides these estimates during GPS loss, uncertain matches, backtracking and shortcuts. The map follows your walk by default; pan or zoom to explore, tap the arrow to follow again or the diagonal arrows for the whole route. **End walk** asks for confirmation.
+
 ### Pocket mode · experimental
+
+If GPS goes stale, AirCompass clears the previous direction and location marker and waits for a fresh match. If location permission is revoked, the walk pauses. Open location settings, select **While Using the App** and **Precise Location**, then return and resume.
 
 Turn on **Pocket mode** in the live route preview or Settings before starting. Start the walk in the foreground. iOS can then keep sending location updates while locked or in another app, with a visible system location indicator. Pause, end, arrival or leaving the Walk tab stops tracking. Simulations and sound previews remain foreground-only.
 

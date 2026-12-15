@@ -3,7 +3,8 @@ import MapKit
 
 private final class TestLocationManager: CLLocationManager {
     private(set) var listening = false
-    override var authorizationStatus: CLAuthorizationStatus { .authorizedAlways }
+    var permission: CLAuthorizationStatus = .authorizedAlways
+    override var authorizationStatus: CLAuthorizationStatus { permission }
     override var accuracyAuthorization: CLAccuracyAuthorization { .fullAccuracy }
     override func startUpdatingLocation() { listening = true }
     override func stopUpdatingLocation() { listening = false }
@@ -47,6 +48,32 @@ struct QuietStartTests {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let history = WalkHistory(directory: directory)
+        let trialHistory = WalkHistory(directory: directory.appendingPathComponent("practice"))
+        let sample = WalkingRoute.practice()!
+        let excerpt = await sample.openingSounds()
+        precondition(excerpt.map(\.cue) == [.leftAhead, .leftNow, .rightAhead, .rightNow, .arrival])
+        precondition(sample.tracker.progressMeters == 0)
+        let canceled = Task { @MainActor in await sample.openingSounds() }
+        canceled.cancel()
+        let canceledEvents = await canceled.value
+        precondition(canceledEvents.isEmpty)
+        let trial = WalkSession(history: trialHistory, makeManager: { fatalError("Practice requested GPS") },
+                                directions: { _, _ in fatalError("Practice requested directions") })
+        var heard: [Cue] = []
+        let trialAudio = trial.cues.sink { heard.append($0) }
+        defer { trialAudio.cancel() }
+        trial.practice()
+        precondition(trial.practicing && trial.simulation?.speed == 5 && trial.destination == nil)
+        trial.leaveForeground(background: true)
+        trial.advanceSimulation(seconds: 100)
+        precondition(heard.isEmpty && trial.simulation?.state == .paused)
+        trial.resumeSimulation()
+        for _ in 0..<270 { trial.advanceSimulation(seconds: 0.1) }
+        precondition(heard == [.leftAhead, .leftNow, .rightAhead, .rightNow, .arrival])
+        precondition(trial.simulation?.state == .arrived && trialHistory.records.count == 1)
+        precondition(trialHistory.records[0].isSimulation)
+        trial.endSimulation()
+        precondition(!trial.practicing && trial.phase == .idle && trial.route == nil)
         let suite = UUID().uuidString
         let preferences = UserDefaults(suiteName: suite)!
         defer { preferences.removePersistentDomain(forName: suite) }
@@ -138,46 +165,59 @@ struct QuietStartTests {
 
         // Drive the real Core Location delegate and Rust matcher without GPS or
         // network calls. A late answer after rejoining must be discarded.
-        var instant = Date()
+        var instant = Date(timeIntervalSinceReferenceDate: 1_000)
         let original = option([start, point(60, 0), end], seconds: 160)
         let replacement = option([point(30, 40), point(30, 140), end], seconds: 100)
         var requests = 0
-        var reply: CheckedContinuation<[WalkingRoute], Never>?
-        let (started, signal) = AsyncStream<Void>.makeStream()
+        let (pending, signal) = AsyncStream<CheckedContinuation<[WalkingRoute], Never>>.makeStream()
+        var replies = pending.makeAsyncIterator()
         preferences.set(true, forKey: "pocketMode")
         let automatic = WalkSession(history: history, preferences: preferences, makeManager: { manager },
                                     now: { instant }, directions: { _, target in
             precondition(target === destination)
             requests += 1
-            if requests == 1 {
-                return await withCheckedContinuation {
-                    reply = $0
-                    signal.yield()
-                    signal.finish()
-                }
-            }
             if requests == 2 { throw CLError(.network) }
-            return [replacement]
+            if requests == 3 { return [replacement] }
+            return await withCheckedContinuation { signal.yield($0) }
         })
+        func fix(_ east: Double, _ north: Double, age: Double = 0, accuracy: Double = 4) -> CLLocation {
+            CLLocation(coordinate: point(east, north), altitude: 0, horizontalAccuracy: accuracy,
+                       verticalAccuracy: 2, timestamp: instant.addingTimeInterval(-age))
+        }
         func feed(_ east: Double, _ north: Double, accuracy: Double = 4) {
             instant.addTimeInterval(1)
-            let fix = CLLocation(coordinate: point(east, north), altitude: 0, horizontalAccuracy: accuracy,
-                                 verticalAccuracy: 2, timestamp: instant)
-            automatic.locationManager(manager, didUpdateLocations: [fix])
+            automatic.locationManager(manager, didUpdateLocations: [fix(east, north, accuracy: accuracy)])
         }
         automatic.select(destination)
         automatic.preview([original])
         automatic.start()
         automatic.leaveForeground(background: true)
+        feed(12, 0)
+        precondition(!automatic.guidance.isEmpty)
+        let initial = automatic.remaining!
+        precondition(abs(initial.meters - 188) < 0.5 && abs(initial.seconds - 150.4) < 0.5)
+        automatic.locationManager(manager, didFailWithError: CLError(.locationUnknown))
+        precondition(automatic.location == nil && automatic.guidance.isEmpty && manager.listening && automatic.remaining == nil)
+        feed(14, 0)
+        precondition(!automatic.guidance.isEmpty)
+        manager.permission = .denied
+        automatic.locationManagerDidChangeAuthorization(manager)
+        precondition(automatic.needsLocationSettings && automatic.phase == .paused && !manager.listening)
+        manager.permission = .authorizedAlways
+        automatic.locationManagerDidChangeAuthorization(manager)
+        precondition(!automatic.needsLocationSettings && automatic.phase == .paused)
+        automatic.start()
+        precondition(manager.listening && automatic.route?.id == original.id)
         feed(20, 0)
         for _ in 0..<8 { feed(30, 40, accuracy: 25) }
+        precondition(automatic.remaining == nil)
         feed(30, 40)
         precondition(automatic.rerouteTask == nil)
         for _ in 0..<4 { feed(30, 40) }
         let late = automatic.rerouteTask!
-        for await _ in started { break }
+        let reply = await replies.next()!
         feed(21, 0)
-        reply!.resume(returning: [replacement])
+        reply.resume(returning: [replacement])
         await late.value
         precondition(automatic.route?.id == original.id && automatic.rerouteTask == nil)
         for _ in 0..<5 { feed(30, 40) }
@@ -188,8 +228,10 @@ struct QuietStartTests {
         feed(30, 40)
         await automatic.rerouteTask!.value
         precondition(automatic.route?.id == replacement.id && automatic.pocketMode && manager.listening)
+        precondition(abs(automatic.remaining!.seconds - 100) < 0.1)
         feed(30, 55)
         automatic.toggleShortcut()
+        precondition(automatic.remaining == nil)
         for _ in 0..<25 { feed(65, 70) }
         precondition(automatic.takingShortcut && automatic.rerouteTask == nil && requests == 3)
         feed(30, 100)
@@ -201,6 +243,168 @@ struct QuietStartTests {
         automatic.end()
         precondition(!manager.listening && history.records.filter { !$0.isSimulation }.count == 1)
         precondition((39...43).contains(history.records.first(where: { !$0.isSimulation })!.progressMeters))
-        print("Quiet Start, simulation, protected history, Pocket mode, rerouting and shortcut rejoin passed")
+
+        // A suspended Pocket walk may receive callbacks before its GPS watchdog runs.
+        preferences.set(false, forKey: "saveWalks")
+        var signals: [Cue] = []
+        let output = automatic.cues.sink { signals.append($0) }
+        defer { output.cancel() }
+        automatic.select(destination)
+        automatic.preview([option([start, point(40, 0)], seconds: 30)])
+        automatic.start()
+        automatic.leaveForeground(background: true)
+        feed(35, 0)
+        instant.addTimeInterval(6)
+        automatic.locationManager(manager, didUpdateLocations: [fix(39, 0, age: 4)])
+        precondition(automatic.phase == .walking && signals.isEmpty, "Delayed fix confirmed stale arrival")
+        precondition(automatic.remaining != nil)
+        instant.addTimeInterval(2)
+        automatic.locationManager(manager, didUpdateLocations: [fix(40, 0, age: 6)])
+        precondition(automatic.location == nil && automatic.guidance.isEmpty && automatic.remaining == nil)
+        feed(36, 0)
+        automatic.pause()
+        instant.addTimeInterval(1)
+        automatic.start()
+        automatic.locationManager(manager, didUpdateLocations: [fix(40, 0, age: 0.5)])
+        precondition(automatic.location == nil && automatic.guidance.isEmpty)
+        feed(37, 0)
+        automatic.locationManager(manager, didUpdateLocations: [fix(40, 0), fix(40, 0, age: 1), fix(40, 0, age: -1)])
+        precondition(automatic.phase == .walking && signals.isEmpty)
+        instant.addTimeInterval(1)
+        automatic.locationManager(manager, didUpdateLocations: [fix(38, 0), fix(40, 0, age: 2)])
+        precondition(automatic.phase == .arrived && signals == [.arrival] && !manager.listening)
+        feed(39, 0)
+        precondition(signals == [.arrival])
+        automatic.end()
+
+        // The fastest candidate matches the new fix but ends at the wrong
+        // place. Another matches the request position only, before we moved.
+        let wrong = option([point(30, 40), point(30, 59)], seconds: 15)
+        let outdated = option([point(30, 40), point(60, 40), end], seconds: 90)
+        func newRoute() -> WalkingRoute {
+            option([point(30, 40), point(30, 80), point(60, 80), end], seconds: 120)
+        }
+        let current = newRoute()
+        automatic.select(destination)
+        automatic.preview([option([start, point(60, 0), end], seconds: 160)])
+        automatic.start()
+        for _ in 0..<5 { feed(30, 40) }
+        let delayed = automatic.rerouteTask!
+        let answer = await replies.next()!
+        for north in 41...55 { feed(30, Double(north)) }
+        answer.resume(returning: [wrong, outdated, current])
+        await delayed.value
+        precondition(automatic.route?.id == current.id, "Accepted a route to the wrong endpoint")
+        precondition(signals == [.arrival, .rightAhead])
+        feed(30, 56)
+        precondition(automatic.phase == .walking && automatic.remaining != nil)
+        automatic.end()
+
+        // Each lookup ignores cancellation. The session must release its
+        // waiter even before the provider replies, including across resume.
+        let savedRoute = option([start, point(60, 0), end], seconds: 160)
+        automatic.select(destination)
+        automatic.preview([savedRoute])
+        automatic.start()
+        signals.removeAll()
+        automatic.replan()
+        automatic.locationManager(manager, didUpdateLocations: [fix(30, 40)])
+        let canceledReplan = await replies.next()!
+        automatic.cancelRequest()
+        precondition(automatic.phase == .paused && automatic.route?.id == savedRoute.id)
+        automatic.start()
+        canceledReplan.resume(returning: [newRoute()])
+        for cancel in [automatic.toggleShortcut, automatic.pause, automatic.end] {
+            for _ in 0..<5 { feed(30, 40) }
+            let task = automatic.rerouteTask!
+            let lateAnswer = await replies.next()!
+            cancel()
+            precondition(automatic.rerouteTask == nil && task.isCancelled)
+            if automatic.phase == .paused { automatic.start() }
+            await task.value
+            lateAnswer.resume(returning: [newRoute()])
+            if automatic.takingShortcut {
+                feed(60, 100)
+                instant.addTimeInterval(6)
+                automatic.locationManager(manager, didUpdateLocations: [fix(60, 102, age: 4)])
+                precondition(automatic.takingShortcut && automatic.guidance.isEmpty)
+                automatic.toggleShortcut()
+            }
+            precondition(automatic.route?.id == savedRoute.id || automatic.phase == .idle)
+            precondition(automatic.guidance.isEmpty && signals.isEmpty)
+        }
+        precondition(!manager.listening && automatic.phase == .idle)
+
+        // Drive deadlines explicitly, with no wall-clock wait or network.
+        typealias Alarm = (deadline: ContinuousClock.Instant, trigger: AsyncStream<Void>.Continuation)
+        let (alarms, schedule) = AsyncStream<Alarm>.makeStream()
+        var timers = alarms.makeAsyncIterator()
+        let timed = WalkSession(history: history, preferences: preferences, makeManager: { manager },
+                                now: { instant }, waitUntil: { deadline in
+            let (ticks, alarm) = AsyncStream<Void>.makeStream()
+            schedule.yield((deadline, alarm))
+            for await _ in ticks { break }
+            try Task.checkCancellation()
+        }, directions: { _, _ in
+            await withCheckedContinuation { signal.yield($0) }
+        })
+        timed.select(destination)
+        timed.searchForStart()
+        timed.select(destination)
+        let lookup = await replies.next()!
+        let initialTimer = await timers.next()!
+        initialTimer.trigger.finish()
+        for await phase in timed.$phase.values where phase == .origin { break }
+        precondition(timed.route == nil && timed.manualStart == nil && !manager.listening)
+        lookup.resume(returning: [newRoute()])
+        timed.preview([savedRoute])
+        timed.start()
+        timed.replan()
+        timed.locationManager(manager, didUpdateLocations: [fix(0, 0)])
+        let replan = await replies.next()!
+        let replanTimer = await timers.next()!
+        replanTimer.trigger.finish()
+        for await phase in timed.$phase.values where phase == .paused { break }
+        precondition(timed.route?.id == savedRoute.id && !manager.listening)
+        replan.resume(returning: [newRoute()])
+
+        timed.start()
+        instant.addTimeInterval(5)
+        timed.locationManager(manager, didUpdateLocations: [fix(12, 0, age: 4)])
+        let gps = await timers.next()!
+        precondition(!timed.guidance.isEmpty && gps.deadline <= ContinuousClock.now.advanced(by: .seconds(1)))
+        instant.addTimeInterval(1)
+        gps.trigger.finish()
+        for await location in timed.$location.values where location == nil { break }
+        precondition(timed.guidance.isEmpty && timed.remaining == nil && manager.listening)
+
+        func deviate(_ seconds: Int) {
+            for _ in 0..<seconds {
+                instant.addTimeInterval(1)
+                timed.locationManager(manager, didUpdateLocations: [fix(30, 40)])
+            }
+        }
+        deviate(5)
+        let hung = timed.rerouteTask!
+        let ignored = await replies.next()!
+        let first = await timers.next()!, second = await timers.next()!
+        let network = first.deadline > second.deadline ? first : second
+        deviate(25) // Accurate off-route updates keep GPS alive, not the lookup.
+        network.trigger.finish()
+        await hung.value
+        precondition(timed.rerouteTask == nil && timed.route?.id == savedRoute.id && timed.pocketMode)
+        deviate(19)
+        precondition(timed.rerouteTask == nil)
+        deviate(1)
+        let retry = timed.rerouteTask!
+        let latest = await replies.next()!
+        ignored.resume(returning: [newRoute()])
+        instant.addTimeInterval(6)
+        latest.resume(returning: [newRoute()])
+        await retry.value
+        precondition(timed.location == nil && timed.guidance.isEmpty && timed.remaining == nil)
+        precondition(timed.route?.id == savedRoute.id && timed.rerouteTask == nil && manager.listening)
+        timed.end()
+        print("Quiet Start, simulation, protected history, Pocket GPS, rerouting, deadlines and shortcut rejoin passed")
     }
 }

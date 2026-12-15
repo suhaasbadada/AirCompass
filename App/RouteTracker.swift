@@ -46,8 +46,10 @@ private extension AirCompassPoint {
 }
 
 extension CLLocation {
+    static let freshnessWindow: TimeInterval = 5
+
     func isFresh(at now: Date = Date()) -> Bool {
-        (0...5).contains(now.timeIntervalSince(timestamp)) &&
+        (0...Self.freshnessWindow).contains(now.timeIntervalSince(timestamp)) &&
             CLLocationCoordinate2DIsValid(coordinate) && horizontalAccuracy.isFinite && horizontalAccuracy >= 0
     }
 }
