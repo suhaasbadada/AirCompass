@@ -83,7 +83,7 @@ Rust locates the first planned cue window on the route. AirCompass scales that d
 3. Tap **Start walk** on a familiar path. Look for the next turn, destination and distance remaining. Live cues require estimated accuracy of ±10 m or better and a clear match to the route. Try open sky if the estimate is poor. Don’t rely on the prototype to cross streets.
 4. Try **Pause → Resume**, switching tabs and disconnecting headphones. Switching tabs pauses tracking; resume explicitly. Without headphones, check that the app reports the problem rather than playing through the phone. **End walk** clears the route.
 
-The map faces forward in live walks and simulations. At startup, a clear route match can orient the map before GPS reports a course. The dot shows your GPS position, the circle shows estimated accuracy and an arrow appears only with reliable movement. At rest the map holds its orientation. The **N** indicator points north. Pan or zoom to explore, use **Show whole route** for an overview, or tap the crosshair to follow again.
+The preview shows the whole route from above. **Start walk** and **Simulate Walk** switch to a tilted view looking down the road, with the walker below center. The route sets the view before GPS reports a reliable course. The dot shows your GPS position, the circle shows estimated accuracy and an arrow appears only with reliable movement. The **N** indicator points north. Pan or zoom to explore, use **Show whole route** for a flat north-up overview, or tap the crosshair to restore forward follow.
 
 Use **Sound check** before starting. On the map, tap pause to pause, play to resume or stop to confirm ending the walk. **More (…)** includes **Show whole route** and route tools.
 

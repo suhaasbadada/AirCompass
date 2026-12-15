@@ -190,16 +190,12 @@ struct WalkView: View {
         .background(Color.walkBackground.ignoresSafeArea())
         .onAppear { audio.checkOutput() }
         .onChange(of: session.route?.id) { _, _ in
-            if !live { camera = .automatic }
-            else {
-                let active = follow.enabled
-                follow = WalkFollow()
-                follow.setFollowing(active)
-                updatePosition()
+            if live {
+                follow.loseCourse()
+                if follow.enabled { recenter() }
+            } else if session.simulation == nil {
+                camera = .automatic
             }
-        }
-        .onChange(of: camera.positionedByUser) { _, manual in
-            if manual { follow.setFollowing(false) }
         }
         .onChange(of: session.location?.timestamp) { _, _ in
             updatePosition()
@@ -208,8 +204,10 @@ struct WalkView: View {
             if session.simulation != nil { updatePosition() }
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { updatePosition() }
-            else { follow.loseCourse() }
+            if phase == .active {
+                if follow.enabled { recenter() }
+                else { updatePosition() }
+            } else { follow.loseCourse() }
         }
         .onChange(of: session.takingShortcut) { _, active in
             if active { audio.stop("Shortcut started.") }
@@ -237,14 +235,17 @@ struct WalkView: View {
             if current == .walking || (current == .simulation && !session.practicing) {
                 if previous != .paused {
                     follow = WalkFollow()
-                    follow.setFollowing(true)
-                    camera = .automatic
+                    recenter()
+                } else if follow.enabled {
+                    recenter()
                 }
-                updatePosition()
             } else {
                 follow.loseCourse()
             }
-            if current == .preview || current == .idle { overview() }
+            if current == .preview || current == .idle || current == .arrived {
+                follow = WalkFollow()
+                camera = .automatic
+            }
             if previous == .preview || previous == .simulation || previous == .arrived ||
                 (previous == .walking && current != .arrived) {
                 audio.stop("Walking cues stopped.")
@@ -264,7 +265,7 @@ struct WalkView: View {
         }
     }
 
-    private func updatePosition(recenter: Bool = false) {
+    private func updatePosition(animated: Bool = true) {
         guard scenePhase == .active, !session.practicing else { return }
         let fix: CLLocation
         if let walk = session.simulation {
@@ -275,28 +276,39 @@ struct WalkView: View {
                 return
             }
             fix = location
-            follow.observe(fix, at: Date(), start: session.remaining == nil ? nil
-                           : WalkBearing.tangent(route.polyline, at: route.tracker.progressMeters))
+            follow.observe(fix, at: Date(), tangent: session.remaining == nil ? nil
+                           : WalkBearing.frame(route.polyline, at: route.tracker.progressMeters)?.bearing)
         }
-        guard recenter || !camera.positionedByUser,
-              let target = follow.camera(at: fix, simulated: session.simulation?.bearing) else { return }
+        guard let target = follow.camera(at: fix, simulated: session.simulation?.bearing) else { return }
+        if !animated { camera = .camera(target); return }
         let duration = session.simulation == nil ? 0.55 : 0.16
         withAnimation(.easeInOut(duration: duration)) { camera = .camera(target) }
     }
 
     private func recenter() {
-        follow.setFollowing(true)
-        if session.simulation == nil && !session.canFollowFix {
-            // Release a manual pan now; follow the next trustworthy fix.
-            camera = .automatic
-        } else {
-            updatePosition(recenter: true)
+        follow.select(.following)
+        if session.simulation == nil, let route = session.route,
+           (!session.canFollowFix || follow.heading == nil),
+           let target = follow.routeCamera(route.polyline, at: route.tracker.progressMeters) {
+            camera = .camera(target)
         }
+        updatePosition(animated: false)
     }
 
     private func overview() {
-        follow.setFollowing(false)
+        follow.select(.overview)
         camera = .automatic
+    }
+
+    // Only gestures written back by this map suspend follow. A stale
+    // positionedByUser flag from the preview must not undo a new walk.
+    private var mapPosition: Binding<MapCameraPosition> {
+        Binding(get: { camera }, set: { position in
+            if position.positionedByUser && (live || session.simulation != nil) {
+                follow.select(.exploring)
+            }
+            camera = position
+        })
     }
 
     private var guidance: some View {
@@ -513,7 +525,11 @@ struct WalkView: View {
                 .frame(minWidth: 225, maxWidth: .infinity, minHeight: 256, maxHeight: .infinity)
                 .layoutPriority(-1)
                 .overlay(alignment: .bottomTrailing) {
-                    walkActions.padding(.trailing, 12).padding(.bottom, 36)
+                    GeometryReader { proxy in
+                        walkActions(vertical: proxy.size.height < 430)
+                            .padding(.trailing, 12).padding(.bottom, 36)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                    }
                 }
         }
         .confirmationDialog("End this walk?", isPresented: $confirmEnd, titleVisibility: .visible) {
@@ -522,8 +538,9 @@ struct WalkView: View {
         }
     }
 
-    private var walkActions: some View {
-        HStack(spacing: 3) {
+    private func walkActions(vertical: Bool) -> some View {
+        let layout = vertical ? AnyLayout(VStackLayout(spacing: 3)) : AnyLayout(HStackLayout(spacing: 3))
+        return layout {
             if session.phase == .walking {
                 Button(action: recenter) {
                     Image(systemName: follow.enabled ? "scope" : "viewfinder")
@@ -737,19 +754,21 @@ struct WalkView: View {
             .formatted(.units(allowed: [.hours, .minutes], width: .abbreviated))
         return VStack(alignment: .leading, spacing: 8) {
             if session.phase == .preview {
-                Text("\(distance) · \(duration)").font(.headline)
+                Text("Overview · \(distance) · \(duration)").font(.headline)
             }
             routeMap(route)
                 .frame(height: 240)
                 .overlay(alignment: .topTrailing) {
                     VStack(spacing: 4) {
-                        if let coordinate = session.simulation?.coordinate ?? routeStart ?? location?.coordinate {
+                        if session.simulation != nil || routeStart != nil || location != nil {
                             Button {
                                 if session.simulation != nil { recenter() }
-                                else { camera = .camera(MapCamera(centerCoordinate: coordinate, distance: 280, heading: 0, pitch: 0)) }
+                                else if let frame = WalkBearing.frame(route.polyline, at: 0) {
+                                    camera = .camera(WalkFollow.perspective(frame.coordinate, along: frame.bearing))
+                                }
                             } label: {
                                 Image(systemName: follow.enabled ? "scope" : "viewfinder").frame(width: 44, height: 44)
-                            }.accessibilityLabel(session.phase == .preview ? "Center on start" : "Follow simulated walker")
+                            }.accessibilityLabel(session.phase == .preview ? "Look ahead from start" : "Follow simulated walker")
                         }
                         Button(action: overview) {
                             Image(systemName: "arrow.up.left.and.arrow.down.right").frame(width: 44, height: 44)
@@ -762,7 +781,7 @@ struct WalkView: View {
 
     private func routeMap(_ route: WalkingRoute) -> some View {
         let bearing = session.canFollowFix ? follow.travel : nil
-        return Map(position: $camera, interactionModes: [.pan, .zoom]) {
+        return Map(position: mapPosition, interactionModes: [.pan, .zoom]) {
             MapPolyline(route.polyline).stroke(blue, lineWidth: 5)
             if let destination = session.destination {
                 Marker(item: destination).tint(orange)
@@ -786,6 +805,10 @@ struct WalkView: View {
             }
         }
         .mapControls { }
+        .onAppear {
+            guard session.phase == .walking || session.simulation != nil else { return }
+            if follow.mode == .inactive || follow.enabled { recenter() }
+        }
         .onMapCameraChange(frequency: .continuous) { context in
             if renderedHeading != context.camera.heading { renderedHeading = context.camera.heading }
         }

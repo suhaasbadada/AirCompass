@@ -51,27 +51,46 @@ struct WalkReplay {
         for (x, y, angle) in [(0.0, 1.0, 0.0), (1, 0, 90), (0, -1, 180), (-1, 0, 270)] {
             let path = [point(0, 0), point(0, 0), point(x * 60, y * 60), point((x - y) * 60, (y + x) * 60)]
             let line = MKPolyline(coordinates: path, count: path.count)
-            let tangent = WalkBearing.tangent(line, at: 0)!
+            let tangent = WalkBearing.frame(line, at: 0)!.bearing
             precondition(abs(tangent.relative(to: angle)) < 0.01)
-            precondition(abs(WalkBearing.tangent(line, at: 65)!.relative(to: angle - 90)) < 0.01)
+            let next = WalkBearing.frame(line, at: 65)!
+            precondition(abs(next.bearing.relative(to: angle - 90)) < 0.01)
+            precondition(MKMapPoint(next.coordinate).distance(to: MKMapPoint(point(60*x - 5*y, 60*y + 5*x))) < 0.2)
             var follow = WalkFollow()
-            follow.setFollowing(true)
+            follow.select(.following)
+            let startup = follow.routeCamera(line, at: 0)!
+            precondition(startup.pitch == 60 && startup.distance == 175 && follow.travel == nil)
+            precondition(abs(tangent.relative(to: startup.heading)) < 0.01)
             let stopped = sample(0, 270, speed: 0)
-            follow.observe(stopped, at: start, start: tangent)
+            follow.observe(stopped, at: start, tangent: tangent)
             let camera = follow.camera(at: stopped)!
-            precondition(camera.pitch == 0 && abs(tangent.relative(to: camera.heading)) < 0.01)
+            precondition(camera.pitch == 60 && abs(tangent.relative(to: camera.heading)) < 0.01)
             precondition(follow.travel == nil)
             let offset = camera.centerCoordinate
-            precondition((offset.longitude * x + offset.latitude * y) * 111_195 > 7)
+            precondition((31...33).contains((offset.longitude * x + offset.latitude * y) * 111_195))
             let moving = sample(1, angle)
-            follow.observe(moving, at: moving.timestamp, start: nil)
+            follow.observe(moving, at: moving.timestamp, tangent: nil)
             precondition(abs(follow.travel!.relative(to: camera.heading)) < 0.01)
             precondition(abs(follow.travel!.relative(to: angle - 90) - 90) < 0.01)
+            // With no usable course after a corner, follow the matched road
+            // after corroboration, without implying a measured heading.
+            for second in [2.0, 3] {
+                let fix = sample(second, -1)
+                follow.observe(fix, at: fix.timestamp, tangent: next.bearing)
+                precondition(follow.travel == nil)
+                if second == 2 { precondition(follow.camera(at: fix) == nil) }
+                else { precondition(abs(next.bearing.relative(to: follow.camera(at: fix)!.heading)) < 0.01) }
+            }
+            follow.select(.overview)
+            precondition(follow.routeCamera(line, at: 65) == nil && follow.camera(at: moving) == nil)
+            follow.select(.following)
+            let recovered = follow.routeCamera(line, at: 65)!
+            precondition(recovered.pitch == 60 && abs(next.bearing.relative(to: recovered.heading)) < 0.01)
         }
         var follow = WalkFollow()
-        follow.setFollowing(true)
+        follow.select(.following)
         func observe(_ fix: CLLocation) {
-            follow.observe(fix, at: fix.timestamp, start: nil)
+            follow.observe(fix, at: fix.timestamp, tangent: nil)
         }
         let first = sample(0, 359)
         observe(first)
@@ -93,16 +112,16 @@ struct WalkReplay {
             observe(fix)
             precondition(follow.travel == nil && follow.heading?.degrees == 90)
         }
-        follow.observe(east, at: start.addingTimeInterval(16), start: nil)
+        follow.observe(east, at: start.addingTimeInterval(16), tangent: nil)
         precondition(follow.travel == nil && follow.heading?.degrees == 90)
-        follow.setFollowing(false)
+        follow.select(.exploring)
         observe(sample(17, 269))
         let west = sample(18, 270)
         observe(west)
         precondition(follow.camera(at: west) == nil && follow.travel?.degrees == 270)
-        follow.setFollowing(true)
+        follow.select(.following)
         precondition(follow.camera(at: west)?.heading == 270)
-        print("Forward follow: four cardinal tangents, 8 m look-ahead, marker alignment, wrap/noise, stop, loss, turn, manual pan and recenter passed")
+        print("Perspective: 60° pitch, 32 m lead, four cardinal starts, marker alignment, wrap/noise, stop, loss, turns with and without course, overview, pan and recenter passed")
         func fix(_ seconds: Double, _ east: Double, _ north: Double, accuracy: Double = 4,
                  age: Double = 0) -> AirCompassProgress? {
             let time = start.addingTimeInterval(seconds)
