@@ -39,7 +39,10 @@ struct QuietStartTests {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let history = WalkHistory(directory: directory)
-        let session = WalkSession(history: history)
+        let suite = UUID().uuidString
+        let preferences = UserDefaults(suiteName: suite)!
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let session = WalkSession(history: history, preferences: preferences)
         var triggered: [Cue] = []
         let subscription = session.cues.sink { triggered.append($0) }
         defer { subscription.cancel() }
@@ -74,6 +77,19 @@ struct QuietStartTests {
         precondition(records.count == 2 && records.allSatisfy(\.isSimulation))
         precondition(!records[0].completed && records[0].events.map(\.cue) == [.leftAhead])
         precondition(!session.isGuiding && session.route?.tracker.progressMeters == 0)
+        preferences.set(false, forKey: "saveRehearsals")
+        preferences.set(5, forKey: "simulationSpeed")
+        session.simulate()
+        precondition(session.simulation?.speed == 5)
+        session.setSpeed(2)
+        session.restartSimulation()
+        precondition(session.simulation?.speed == 5)
+        session.advanceSimulation(seconds: 5)
+        session.endSimulation()
+        precondition(WalkHistory(directory: directory).records.count == 2)
+        precondition(DistanceUnits.imperial.format(1609.344) == "1 mi")
+        precondition(DistanceUnits.imperial.format(10, accuracy: true) == "33 ft")
+        precondition(DistanceUnits.metric.format(1000) == "1 km")
         print("Quiet Start forecasts, route selection, cue order and saved rehearsal lifecycle passed")
     }
 }

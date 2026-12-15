@@ -26,6 +26,11 @@ extension Color {
 }
 
 struct SettingsView: View {
+    @EnvironmentObject private var audio: CuePlayer
+    @AppStorage("cueVolume") private var volume = 1.0
+    @AppStorage("simulationSpeed") private var speed = 1
+    @AppStorage("saveWalks") private var saveWalks = true
+    @AppStorage("saveRehearsals") private var saveRehearsals = true
     @AppStorage("appearance") private var appearance = Appearance.system
     @AppStorage("distanceUnits") private var units = DistanceUnits.metric
     @AppStorage("keepAwake") private var keepAwake = true
@@ -40,21 +45,48 @@ struct SettingsView: View {
                         Text("Dark").tag(Appearance.dark)
                     }.pickerStyle(.segmented)
                     Picker("Distance", selection: $units) {
-                        Text("Kilometers · m").tag(DistanceUnits.metric)
-                        Text("Miles · ft").tag(DistanceUnits.imperial)
+                        Text("km / m").tag(DistanceUnits.metric)
+                        Text("mi / ft").tag(DistanceUnits.imperial)
                     }
                 }
                 Section {
+                    LabeledContent("Cue volume", value: volume.formatted(.percent.precision(.fractionLength(0))))
+                    Slider(value: $volume, in: 0.1...1, step: 0.05) {
+                        Text("Cue volume")
+                    }.accessibilityValue(volume.formatted(.percent.precision(.fractionLength(0))))
+                    Button { audio.play(.leftNow) } label: {
+                        Label("Preview left turn", systemImage: "speaker.wave.2.fill")
+                    }
+                    Text(audio.status).font(.footnote).foregroundStyle(.secondary)
+                } header: {
+                    Text("Headphones")
+                } footer: {
+                    Text("Adjusts AirCompass cues and replays without changing your music volume.")
+                }
+                Section {
                     Toggle("Keep screen awake", isOn: $keepAwake)
+                    Picker("Default simulation speed", selection: $speed) {
+                        ForEach([1, 2, 5, 10], id: \.self) { Text("\($0)×").tag($0) }
+                    }
                 } header: {
                     Text("Walking & simulation")
                 } footer: {
                     Text("Only while guidance is active. Locking your phone or leaving Walk pauses guidance.")
                 }
+                Section {
+                    Toggle("Save walks", isOn: $saveWalks)
+                    Toggle("Save rehearsals", isOn: $saveRehearsals)
+                } header: {
+                    Text("Local history")
+                } footer: {
+                    Text("Turn off saving to skip new sessions and any session you finish while off. Existing Soundprints stay on this iPhone. Delete them in History.")
+                }
             }
             .scrollContentBackground(.hidden)
             .background(Color.walkBackground)
             .navigationTitle("Settings")
+            .onAppear { audio.checkOutput() }
+            .onDisappear { audio.stop("Preview stopped.") }
         }
     }
 }

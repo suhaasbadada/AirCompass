@@ -107,6 +107,8 @@ final class CuePlayer: ObservableObject {
                 return
             }
             if !engine.isRunning { try engine.start() }
+            let volume = UserDefaults.standard.object(forKey: "cueVolume") as? Double ?? 1
+            player.volume = Float(min(1, max(0.1, volume)))
             player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
                 Task { @MainActor in
                     guard let self, self.generation == request else { return }

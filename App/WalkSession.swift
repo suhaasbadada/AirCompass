@@ -37,24 +37,31 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
     let cues = PassthroughSubject<Cue, Never>()
 
     private let history: WalkHistory
+    private let preferences: UserDefaults
     private var recorder: WalkRecorder?
     // Real time is monotonic. Rehearsals record the virtual walk, independent
     // of playback speed and time spent paused or off screen.
     private var clock: TimeInterval { simulation?.elapsed ?? ProcessInfo.processInfo.systemUptime }
 
-    init(history: WalkHistory) {
+    init(history: WalkHistory, preferences: UserDefaults = .standard) {
         self.history = history
+        self.preferences = preferences
         super.init()
     }
 
+    private var savesHistory: Bool {
+        preferences.object(forKey: simulation == nil ? "saveWalks" : "saveRehearsals") as? Bool ?? true
+    }
+
     private func beginRecording() {
+        guard savesHistory else { return }
         recorder = WalkRecorder(simulated: simulation != nil, startedAt: Date(), now: clock)
     }
 
     private func finishRecording(completed: Bool) {
         guard let recorder else { return }
         self.recorder = nil
-        if let record = recorder.finish(completed: completed, at: clock) {
+        if savesHistory, let record = recorder.finish(completed: completed, at: clock) {
             history.add(record)
         }
     }
@@ -310,6 +317,7 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
         stopListening()
         location = nil
         simulation = replay
+        replay.speed = preferences.integer(forKey: "simulationSpeed")
         beginRecording()
         phase = .simulation
         status = "Following a virtual walker. No live GPS."
@@ -336,6 +344,7 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
         guard let simulation else { return }
         finishRecording(completed: false)
         simulation.restart()
+        simulation.speed = preferences.integer(forKey: "simulationSpeed")
         beginRecording()
         guidance = ""
         status = "Restarting simulation…"
