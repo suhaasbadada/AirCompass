@@ -22,6 +22,8 @@ struct WalkView: View {
     }
 
     private var planning: Bool { session.phase == .idle || session.phase == .searching }
+    private var home: Bool { planning && !session.choosingStart }
+    private var showIntro: Bool { home && !editing && searchTerm.isEmpty }
     private var searchTerm: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     private var heading: String {
@@ -40,9 +42,21 @@ struct WalkView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Label(heading, systemImage: session.simulation == nil ? "figure.walk" : "play.circle.fill")
-                    .font(.title2.bold()).accessibilityAddTraits(.isHeader)
-                    .foregroundStyle(session.simulation == nil ? Color.primary : Color.rightInk)
+                if home {
+                    if showIntro {
+                        Label("AirCompass", systemImage: "waveform")
+                            .font(.system(.headline, design: .rounded, weight: .bold))
+                            .frame(maxWidth: .infinity)
+                        compass
+                    }
+                    Text("Where to?")
+                        .font(.system(.largeTitle, design: .rounded, weight: .bold))
+                        .accessibilityAddTraits(.isHeader)
+                } else {
+                    Label(heading, systemImage: session.simulation == nil ? "figure.walk" : "play.circle.fill")
+                        .font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                        .foregroundStyle(session.simulation == nil ? Color.primary : Color.rightInk)
+                }
                 if let destination = session.destination {
                     Text(destination.name ?? destination.placemark.title ?? "Destination")
                         .font(.headline).foregroundStyle(Color.leftInk)
@@ -51,22 +65,34 @@ struct WalkView: View {
                 if !session.guidance.isEmpty {
                     Label(session.guidance, systemImage: session.guidanceSymbol).font(.title.bold())
                 }
-                HStack(alignment: .firstTextBaseline) {
-                    if session.phase == .searching || session.phase == .routing {
-                        ProgressView().accessibilityHidden(true)
+                if !planning || session.submittedQuery == searchTerm {
+                    HStack(alignment: .firstTextBaseline) {
+                        if session.phase == .searching || session.phase == .routing {
+                            ProgressView().accessibilityHidden(true)
+                        }
+                        Text(session.status)
                     }
-                    Text(session.status)
                 }
                 if session.phase == .idle {
                     if session.choosingStart { Button("Change destination", action: session.end) }
-                    results
+                    if session.submittedQuery == searchTerm { results }
                 } else { controls }
-                Label(audio.status, systemImage: "headphones")
+                if showIntro {
+                    Text("Choose a destination to walk or rehearse indoors.")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                    cueSamples
+                }
+                if showIntro || !planning {
+                    Label(audio.status, systemImage: "headphones")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
                 if let route = session.route {
                     preview(route)
                 }
-                Text("One pulse means ahead. A quick double means turn now. Preview all seven signals in Sound check.")
-                    .font(.subheadline).foregroundStyle(.secondary)
+                if session.phase == .preview {
+                    Text("One pulse means ahead. A quick double means turn now.")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(20)
@@ -99,7 +125,9 @@ struct WalkView: View {
                 audio.stop("Walking cues stopped.")
             }
             if current == .walking || current == .preview || current == .simulation { audio.checkOutput() }
-            if current == .preview || current == .origin { query = "" }
+            if current == .preview || current == .origin || (current == .idle && session.submittedQuery == nil) {
+                query = ""
+            }
         }
         .onChange(of: scenePhase) { _, state in
             if state == .inactive { session.pause() }
@@ -120,17 +148,81 @@ struct WalkView: View {
         session.search(searchTerm)
     }
 
+    private var compass: some View {
+        ZStack {
+            RadialGradient(colors: [blue.opacity(0.23), .clear], center: .center,
+                           startRadius: 0, endRadius: 122)
+            HStack(spacing: 3) {
+                ForEach(0..<41, id: \.self) { index in
+                    let step = abs(index - 20)
+                    Capsule()
+                        .fill(index < 20 ? Color.leftInk : Color.rightInk)
+                        .opacity(step < 11 ? 0 : 0.75)
+                        .frame(maxWidth: 4)
+                        .frame(height: [8, 20, 42, 26, 60, 34, 16, 28, 12, 5][max(0, step - 11)])
+                }
+            }
+            ZStack {
+                Circle().stroke(.primary.opacity(0.1))
+                Circle().strokeBorder(.primary.opacity(0.34), style: StrokeStyle(lineWidth: 7, dash: [1, 8]))
+                    .padding(7)
+                Circle().fill(.background.shadow(.drop(color: .black.opacity(0.12), radius: 10, y: 5)))
+                    .padding(23)
+                Image(systemName: "location.north.fill").font(.system(size: 56))
+                    .foregroundStyle(LinearGradient(colors: [.leftInk, .rightInk],
+                                                    startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .rotationEffect(.degrees(24))
+            }.frame(width: 156, height: 156)
+        }
+        .frame(height: 194)
+        .accessibilityHidden(true)
+    }
+
+    private var cueSamples: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Try the turn sounds").font(.headline)
+            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout())
+            layout {
+                sample(.leftNow, "Left", blue, .leftInk)
+                sample(.rightNow, "Right", orange, .rightInk)
+            }
+        }.padding(.top, 14)
+    }
+
+    private func sample(_ cue: Cue, _ title: String, _ tint: Color, _ ink: Color) -> some View {
+        Button {
+            audio.play(cue)
+        } label: {
+            HStack {
+                Label(title, systemImage: cue.symbol).font(.headline)
+                Spacer()
+                Image(systemName: "speaker.wave.2.fill").font(.footnote)
+            }
+            .foregroundStyle(ink).padding(.horizontal, 16).frame(minHeight: 60)
+            .background(tint.opacity(0.17), in: RoundedRectangle(cornerRadius: 18))
+        }.accessibilityLabel("Play \(title.lowercased()) turn sound")
+    }
+
     private var searchField: some View {
         HStack {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary).padding(.leading, 10)
             TextField(session.choosingStart ? "Starting place" : "Place or address", text: $query)
                 .accessibilityLabel(session.choosingStart ? "Starting place" : "Destination")
                 .focused($editing)
                 .submitLabel(.search)
                 .onSubmit(search)
-                .padding(.horizontal, 14).frame(minHeight: 50)
-                .background(.primary.opacity(0.09), in: RoundedRectangle(cornerRadius: 16))
+                .frame(minHeight: 50)
+            if !query.isEmpty {
+                Button {
+                    query = ""
+                    editing = true
+                } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                        .frame(width: 44, height: 44)
+                }.accessibilityLabel("Clear search")
+            }
             Button(action: search) {
-                Image(systemName: "magnifyingglass").font(.headline)
+                Image(systemName: "arrow.right").font(.headline)
                     .frame(width: 50, height: 50)
                     .background(blue, in: RoundedRectangle(cornerRadius: 16))
                     .foregroundStyle(.black)
@@ -138,6 +230,9 @@ struct WalkView: View {
             .accessibilityLabel(session.choosingStart ? "Search for start" : "Search for destination")
             .disabled(searchTerm.isEmpty)
         }
+        .padding(6)
+        .background(.background, in: RoundedRectangle(cornerRadius: 22))
+        .overlay(RoundedRectangle(cornerRadius: 22).stroke(editing ? Color.leftInk : .primary.opacity(0.12)))
         .disabled(session.phase == .searching)
     }
 

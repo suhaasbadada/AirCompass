@@ -25,6 +25,7 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
 
     @Published private(set) var phase = Phase.idle
     @Published private(set) var results: [MKMapItem] = []
+    @Published private(set) var submittedQuery: String?
     @Published private(set) var destination: MKMapItem?
     @Published private(set) var manualStart: MKMapItem?
     @Published private(set) var simulation: WalkSimulation?
@@ -86,6 +87,7 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
     func search(_ query: String) {
         guard phase == .idle, !query.isEmpty else { return }
         phase = .searching
+        submittedQuery = query
         results = []
         status = "Searching Apple Maps…"
         let search = MKLocalSearch.Request()
@@ -108,6 +110,7 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
 
     func select(_ item: MKMapItem) {
         guard phase == .idle else { return }
+        submittedQuery = nil
         results = []
         if let destination {
             manualStart = item
@@ -270,6 +273,7 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
 
     func end() {
         finishRecording(completed: false)
+        submittedQuery = nil
         request?.cancel()
         request = nil
         stopListening()
