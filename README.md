@@ -83,6 +83,8 @@ Rust locates the first planned cue window on the route. AirCompass scales that d
 
 The live turn card estimates remaining distance and time from matched progress and Apple Maps’ route estimate. It hides these estimates during GPS loss, uncertain matches, backtracking and shortcuts. The map follows your walk by default; pan or zoom to explore, tap the arrow to follow again or the diagonal arrows for the whole route. **End walk** asks for confirmation.
 
+Before starting, use **Test left** and **Test right** directly in route preview. The start pin marks the beginning of the selected path, even after a simulation. During a walk, **Pause** or **Resume** and **End walk** stay above the tabs while you scroll the map. In landscape or at accessibility text sizes the controls stay inline to leave room for the map.
+
 ### Pocket mode · experimental
 
 If GPS goes stale, AirCompass clears the previous direction and location marker and waits for a fresh match. If location permission is revoked, the walk pauses. Open location settings, select **While Using the App** and **Precise Location**, then return and resume.
