@@ -210,6 +210,7 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
     }
 
     func cancelRequest() {
+        guard phase == .searching || phase == .routing else { return }
         if replanning {
             fail("New route canceled. Your original walk is paused.")
         } else {
@@ -218,16 +219,29 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
     }
 
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
-        if manager.authorizationStatus != .denied && manager.authorizationStatus != .restricted &&
-            manager.accuracyAuthorization == .fullAccuracy {
-            needsLocationSettings = false
+        guard manager.authorizationStatus != .notDetermined else {
+            // A reset during GPS or directions invalidates the request. An
+            // initial permission prompt has neither a listener nor a fix yet.
+            if phase == .walking, listeningSince != nil {
+                pause()
+            } else if phase == .routing, listeningSince != nil || location != nil {
+                fail("Location access changed. Try again.")
+            }
+            return
         }
-        if manager.authorizationStatus != .notDetermined { checkPermission() }
+        if needsLocationSettings, manager.authorizationStatus != .denied, manager.authorizationStatus != .restricted,
+           manager.accuracyAuthorization == .fullAccuracy {
+            needsLocationSettings = false
+            if phase == .paused { status = "Location access restored. Resume when ready." }
+            if phase == .origin { status = "Location access restored. Try using your location again." }
+        }
+        checkPermission()
     }
 
     private func checkPermission() {
         guard manualStart == nil, phase == .routing || phase == .walking else { return }
         guard manager.authorizationStatus != .notDetermined else {
+            needsLocationSettings = false
             status = "Allow location while using AirCompass to find your starting point."
             manager.requestWhenInUseAuthorization()
             return
@@ -281,12 +295,15 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
     }
 
     private func loseFix() {
+        // While routing we're still waiting for the first fix, under its own deadline.
+        guard phase == .walking else { return }
         matched = false
         cancelReroute()
         tracker?.breakContinuity()
         guidance = ""
         location = nil
-        status = "Waiting for fresh GPS. Cues resume automatically when the route is clear."
+        status = takingShortcut ? "Shortcut · Waiting for fresh GPS to confirm you’ve rejoined ahead."
+            : "Waiting for fresh GPS. Cues resume automatically when the route is clear."
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
@@ -487,7 +504,7 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
 
     func leaveScreen() {
         pause()
-        if phase == .searching || phase == .routing { cancelRequest() }
+        cancelRequest()
     }
 
     func end() {
