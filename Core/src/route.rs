@@ -397,10 +397,12 @@ impl AirCompassRoute {
         {
             return waiting;
         }
-        self.pending_jump = Some(along);
         if dt > 0.0 && dt <= 5.0 && previous.is_some_and(|s| (s - along).abs() <= 10.0) {
+            // Let update compare the two actual fixes across nearby turns.
+            self.pending_jump = previous;
             self.update(point, accuracy, dt)
         } else {
+            self.pending_jump = Some(along);
             waiting
         }
     }
@@ -438,9 +440,26 @@ impl AirCompassRoute {
         if self.ambiguous(fix, along, offset, accuracy) {
             return AirCompassProgress::silent(AMBIGUOUS);
         }
+        let confirmed = pending.filter(|s| (s - along).abs() <= 10.0);
         // A single jump must not consume turns or snap to the destination.
-        if along > self.along + 50.0 && !pending.is_some_and(|s| (s - along).abs() <= 10.0) {
+        if along > self.along + 50.0 && confirmed.is_none() {
             self.pending_jump = Some(along);
+            return uncertain;
+        }
+        let end = self.path[self.path.len() - 1]; // new requires a nonzero path
+        let near_end = end.along - along <= ARRIVAL_METERS
+            && fix.distance(end.point) <= ARRIVAL_METERS
+            && accuracy <= 8.0;
+        // Even a small jump onto the outgoing leg would permanently suppress
+        // a pending now cue. Require both fixes to cross the same corner.
+        if self.turns.iter().take_while(|t| t.along < along).any(|t| {
+            self.along < t.along
+                && !t.reversal()
+                && !matches!(t.emitted, LEFT_NOW | RIGHT_NOW)
+                && !confirmed.is_some_and(|s| s > t.along)
+        }) {
+            self.pending_jump = Some(along);
+            self.near_end = near_end;
             return uncertain;
         }
         let near_reversal = self.last_reversal.is_some_and(|s| (along - s).abs() < 35.0)
@@ -471,10 +490,7 @@ impl AirCompassRoute {
             return uncertain;
         }
         self.along = self.along.max(along);
-        let end = self.path[self.path.len() - 1]; // new requires a nonzero path
-        self.near_end = end.along - along <= ARRIVAL_METERS
-            && fix.distance(end.point) <= ARRIVAL_METERS
-            && accuracy <= 8.0;
+        self.near_end = near_end;
         if self.near_end && was_near {
             self.arrived = true;
             return AirCompassProgress {

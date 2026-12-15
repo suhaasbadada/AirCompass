@@ -70,6 +70,8 @@ final class WalkSimulation {
     private var nextFix = 0.0
     private var endpointFixes = 0
     private var lastProgress: AirCompassProgress?
+    // Tracker events, not a claim that iOS played them. Independent of saved history.
+    private(set) var recentCues: [Cue] = []
     private var turnAround: Double?
     private let backtrackMeters = 26.0
 
@@ -128,6 +130,7 @@ final class WalkSimulation {
         nextFix = 0
         endpointFixes = 0
         lastProgress = nil
+        recentCues.removeAll()
         turnAround = nil
         distance = 0
         speed = 1
@@ -175,7 +178,12 @@ final class WalkSimulation {
                 endpointFixes += 1
                 if endpointFixes >= 3 { state = .unsupported }
             }
-            if progress.cue != nil || state != .playing { return progress }
+            if let cue = progress.cue {
+                recentCues.append(cue)
+                if recentCues.count > 5 { recentCues.removeFirst() }
+                return progress
+            }
+            if state != .playing { return progress }
         }
         move(to: end)
         return lastProgress

@@ -61,6 +61,7 @@ struct SimulationReplay {
         turns.pause()
         turns.play()
         precondition(turns.advance(seconds: 0.1)?.sound == AIRCOMPASS_CUE_NONE)
+        precondition(turns.recentCues == [.leftAhead])
         precondition(turns.advance(seconds: 300)?.cue == .leftNow)
         _ = turns.advance(seconds: 10)
         precondition(abs(turns.coordinate.longitude - corner.longitude) < 1e-7)
@@ -71,11 +72,17 @@ struct SimulationReplay {
         precondition(turns.advance(seconds: 1) == nil)
         for speed in [1, 2, 5, 10] {
             turns.restart()
+            precondition(turns.recentCues.isEmpty)
             precondition(turns.state == .playing && turns.distance == 0 && turns.speed == 1)
             turns.speed = speed
             let cues = finish(turns, step: 0.1)
             precondition(cues == [.leftAhead, .leftNow, .rightAhead, .rightNow, .arrival])
+            precondition(turns.recentCues == cues)
         }
+
+        let longer = walk([start, corner, point(60, 50), point(110, 50), point(110, 110)])!
+        let sequence = finish(longer, step: 0.1)
+        precondition(sequence.count > 5 && longer.recentCues == Array(sequence.suffix(5)))
 
         let overlap = walk([start, corner, start])!
         precondition(finish(overlap, step: 1).isEmpty)

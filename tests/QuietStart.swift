@@ -5,7 +5,9 @@ private final class TestLocationManager: CLLocationManager {
     private(set) var listening = false
     var permission: CLAuthorizationStatus = .authorizedAlways
     override var authorizationStatus: CLAuthorizationStatus { permission }
-    override var accuracyAuthorization: CLAccuracyAuthorization { .fullAccuracy }
+    var accuracy: CLAccuracyAuthorization = .fullAccuracy
+    override var accuracyAuthorization: CLAccuracyAuthorization { accuracy }
+    override func requestWhenInUseAuthorization() {}
     override func startUpdatingLocation() { listening = true }
     override func stopUpdatingLocation() { listening = false }
 }
@@ -159,6 +161,16 @@ struct QuietStartTests {
         live.locationManager(manager, didFailWithError: CLError(.network))
         precondition(live.phase == .paused && live.destination === destination && !manager.listening)
         live.replan()
+        manager.permission = .notDetermined
+        live.locationManagerDidChangeAuthorization(manager)
+        precondition(live.phase == .paused && !manager.listening && live.route?.id == fast.id,
+                     "Permission reset left replan listening")
+        live.replan()
+        live.locationManagerDidChangeAuthorization(manager)
+        precondition(live.replanning && !manager.listening, "Canceled the initial permission prompt")
+        manager.permission = .authorizedAlways
+        live.locationManagerDidChangeAuthorization(manager)
+        precondition(live.replanning && manager.listening)
         live.preview([quiet])
         precondition(live.phase == .preview && live.route?.id == quiet.id && live.destination === destination)
         live.end()
@@ -203,9 +215,11 @@ struct QuietStartTests {
         manager.permission = .denied
         automatic.locationManagerDidChangeAuthorization(manager)
         precondition(automatic.needsLocationSettings && automatic.phase == .paused && !manager.listening)
+        let deniedStatus = automatic.status
         manager.permission = .authorizedAlways
         automatic.locationManagerDidChangeAuthorization(manager)
         precondition(!automatic.needsLocationSettings && automatic.phase == .paused)
+        precondition(automatic.status != deniedStatus && !manager.listening, "Stale permission warning")
         automatic.start()
         precondition(manager.listening && automatic.route?.id == original.id)
         feed(20, 0)
@@ -307,6 +321,39 @@ struct QuietStartTests {
         automatic.preview([savedRoute])
         automatic.start()
         signals.removeAll()
+        for revoke in [true, false] {
+            feed(12, 0)
+            automatic.toggleShortcut()
+            automatic.locationManager(manager, didFailWithError: CLError(.locationUnknown))
+            precondition(automatic.takingShortcut && automatic.status.contains("Shortcut") && automatic.location == nil)
+            automatic.replan()
+            precondition(automatic.replanning && !automatic.takingShortcut && automatic.location == nil)
+            let findingStart = automatic.status
+            automatic.locationManager(manager, didFailWithError: CLError(.locationUnknown))
+            precondition(automatic.status == findingStart && automatic.waitingForStart)
+            automatic.locationManager(manager, didUpdateLocations: [fix(30, 40)])
+            let lookup = await replies.next()!
+            if revoke {
+                manager.accuracy = .reducedAccuracy
+                automatic.locationManagerDidChangeAuthorization(manager)
+            } else {
+                automatic.leaveForeground(background: true)
+            }
+            precondition(automatic.phase == .paused && !manager.listening && automatic.needsLocationSettings == revoke)
+            let pausedStatus = automatic.status
+            automatic.cancelRequest() // A queued "Keep original route" after cancellation.
+            precondition(automatic.phase == .paused && automatic.route?.id == savedRoute.id, "Late cancel ended walk")
+            precondition(automatic.status == pausedStatus && automatic.location == nil && automatic.guidance.isEmpty)
+            manager.accuracy = .fullAccuracy
+            automatic.locationManagerDidChangeAuthorization(manager)
+            precondition(!automatic.needsLocationSettings && !manager.listening)
+            precondition((automatic.status != pausedStatus) == revoke)
+            instant.addTimeInterval(1)
+            automatic.start()
+            lookup.resume(returning: [newRoute()])
+            automatic.locationManager(manager, didUpdateLocations: [fix(30, 40, age: 1)])
+            precondition(automatic.location == nil && automatic.remaining == nil && signals.isEmpty)
+        }
         automatic.replan()
         automatic.locationManager(manager, didUpdateLocations: [fix(30, 40)])
         let canceledReplan = await replies.next()!
