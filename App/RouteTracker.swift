@@ -23,7 +23,7 @@ final class RouteTracker {
 
     func breakContinuity() { continuous = false }
 
-    func update(_ fix: CLLocation, at now: Date = Date()) -> AirCompassProgress? {
+    func update(_ fix: CLLocation, at now: Date = Date(), shortcut: Bool = false) -> AirCompassProgress? {
         guard fix.timestamp > lastFix else { return nil }
         guard fix.isFresh(at: now) else {
             breakContinuity()
@@ -32,6 +32,9 @@ final class RouteTracker {
         let elapsed = continuous ? fix.timestamp.timeIntervalSince(lastFix) : 0
         continuous = true
         lastFix = fix.timestamp
+        if shortcut {
+            return aircompass_route_shortcut(handle, AirCompassPoint(fix.coordinate), fix.horizontalAccuracy, elapsed)
+        }
         return aircompass_route_update(handle, AirCompassPoint(fix.coordinate), fix.horizontalAccuracy, elapsed)
     }
 }

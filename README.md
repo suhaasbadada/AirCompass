@@ -108,6 +108,10 @@ Open **History → Walks** or **Rehearsals** and select a session. Left cues ris
 
 ### Rerouting
 
+**Know a shortcut Apple Maps missed?** Tap **Taking a shortcut** as you leave the line on a live walk. Pan or pinch the map to inspect nearby paths. Use the location arrow to zoom to the walker, or the diagonal arrows to fit the route. The app keeps tracking but suspends turn sounds and automatic rerouting. It does not draw or recommend an unverified path.
+
+Two consecutive accurate fixes on a clear section at least 12 m farther along the original route (or near its end) restore guidance and skip bypassed turns. The skipped section does not inflate history progress. Rejoining works offline and in Pocket mode. Tap **Resume navigation** to end the shortcut early and allow normal rerouting. Pausing also ends shortcut mode.
+
 **Automatic during a live walk**, including Pocket mode. After repeated accurate fixes put you more than 15 m plus the GPS uncertainty away from the route, AirCompass waits for three more seconds of off-route readings. It asks Apple Maps for walking directions from your current position to the same destination. The fastest route that matches your latest fix takes over without a tap. The walk stays in one history entry. Distance combines matched progress on each leg and excludes the off-route gap.
 
 Rejoining the original route or pausing cancels a pending change. If directions fail or no route matches, cues stay silent while off route and AirCompass retries after 20 seconds of continued deviation. This requires a network connection. Simulations never request automatic reroutes. Closely spaced turns, overlapping paths, curves and GPS drift can still produce missed or incorrect cues.

@@ -141,6 +141,27 @@ fn drift_and_reentry_do_not_replay_or_reverse_cues() {
 }
 
 #[test]
+fn shortcut_confirms_forward_rejoin_before_skipping_turns() {
+    let mut route = walk();
+    route.update(p(20., 0.), 4., 1.);
+    for (point, accuracy, dt) in [
+        (p(20., 0.), 4., 0.),
+        (p(24., 0.), 4., 1.),
+        (p(44., 20.), 4., 1.),
+        (p(60., 26.), 4., 1.),
+        (p(60., 26.), 25., 1.),
+        (p(60., 27.), 4., 1.),
+        (p(60., 28.), 4., 6.),
+    ] {
+        silent(route.shortcut(point, accuracy, dt), UNCERTAIN);
+        assert!((route.along - 20.).abs() < 0.01);
+    }
+    let next = route.shortcut(p(60., 29.), 4., 1.);
+    assert_eq!((next.status, next.sound), (TRACKING, RIGHT_AHEAD));
+    assert_eq!(route.update(p(60., 30.), 4., 1.).sound, NONE);
+}
+
+#[test]
 fn missed_turn_goes_silent_then_recovers_without_late_turn() {
     let mut route = walk();
     assert_eq!(route.update(p(40., 0.), 4., 1.).sound, LEFT_AHEAD);

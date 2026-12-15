@@ -67,6 +67,11 @@ AirCompassForecast aircompass_route_forecast(const AirCompassRoute *route);
 AirCompassProgress aircompass_route_update(AirCompassRoute *route, AirCompassPoint point,
                                           double horizontal_accuracy_meters, double elapsed_seconds);
 
+// Same ownership and timing rules as update. Pass zero elapsed time on entry.
+// Stay silent until two fixes confirm a forward rejoin; then resume normal updates.
+AirCompassProgress aircompass_route_shortcut(AirCompassRoute *route, AirCompassPoint point,
+                                            double horizontal_accuracy_meters, double elapsed_seconds);
+
 // Free each created handle exactly once. NULL is a no-op.
 void aircompass_route_free(AirCompassRoute *route);
 

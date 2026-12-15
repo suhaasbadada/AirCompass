@@ -26,6 +26,7 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
     @Published private(set) var phase = Phase.idle
     @Published private(set) var results: [MKMapItem] = []
     @Published private(set) var submittedQuery: String?
+    @Published private(set) var takingShortcut = false
     @Published private(set) var destination: MKMapItem?
     @Published private(set) var manualStart: MKMapItem?
     @Published private(set) var simulation: WalkSimulation?
@@ -46,7 +47,8 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
     private(set) var rerouteTask: Task<Void, Never>?
     private var offRouteSince: Date?
     private var retryAfter = Date.distantPast
-    private var previousLegMeters = 0.0
+    // Add progress from previous routes and subtract bypassed stretches.
+    private var progressOffset = 0.0
     private var recorder: WalkRecorder?
     // Real time is monotonic. Rehearsals record the virtual walk, independent
     // of playback speed and time spent paused or off screen.
@@ -69,7 +71,7 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
     }
 
     private func beginRecording() {
-        previousLegMeters = 0
+        progressOffset = 0
         retryAfter = .distantPast
         guard savesHistory else { return }
         recorder = WalkRecorder(simulated: simulation != nil, startedAt: Date(), now: clock)
@@ -166,6 +168,17 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
         checkPermission()
     }
 
+    func toggleShortcut() {
+        guard phase == .walking, let tracker else { return }
+        cancelReroute()
+        retryAfter = .distantPast
+        tracker.breakContinuity()
+        takingShortcut.toggle()
+        guidance = ""
+        status = takingShortcut ? "Shortcut · Turn cues and rerouting are on hold until you rejoin ahead."
+            : "Checking your position…"
+    }
+
     func cancelRequest() {
         if replanning {
             fail("New route canceled. Your original walk is paused.")
@@ -227,9 +240,22 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
             stopListening()
             location = fix
             calculateRoute(from: Self.startItem(fix), to: destination)
-        } else if phase == .walking, let progress = tracker?.update(fix, at: now()) {
+        } else if phase == .walking, let tracker {
+            let before = tracker.progressMeters
+            guard let progress = tracker.update(fix, at: now(), shortcut: takingShortcut) else { return }
             location = fix
             armTimeout()
+            if takingShortcut {
+                guard tracker.progressMeters > before || progress.status == AIRCOMPASS_ROUTE_TRACKING else {
+                    status = "Shortcut · Waiting for a clear match farther along the route."
+                    return
+                }
+                progressOffset -= tracker.progressMeters - before
+                takingShortcut = false
+                apply(progress)
+                if progress.status == AIRCOMPASS_ROUTE_TRACKING { status = "Back on route. Guidance resumed." }
+                return
+            }
             if progress.status != AIRCOMPASS_ROUTE_OFF_ROUTE { cancelReroute() }
             apply(progress)
             if progress.status == AIRCOMPASS_ROUTE_OFF_ROUTE { considerReroute(fix) }
@@ -305,7 +331,7 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
                 for candidate in WalkingRoute.choices(routes ?? []) {
                     guard let match = candidate.tracker.update(latest, at: now()),
                           match.status == AIRCOMPASS_ROUTE_TRACKING else { continue }
-                    previousLegMeters += tracker?.progressMeters ?? 0
+                    progressOffset += tracker?.progressMeters ?? 0
                     choices = [candidate]
                     route = candidate
                     offRouteSince = nil
@@ -387,6 +413,7 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
     }
 
     private func stopListening() {
+        takingShortcut = false
         cancelReroute()
         tracker?.breakContinuity()
         if listeningSince != nil {
@@ -483,7 +510,7 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
     }
 
     private func apply(_ progress: AirCompassProgress) {
-        recorder?.observe(progressMeters: simulation?.progressMeters ?? (previousLegMeters + (tracker?.progressMeters ?? 0)),
+        recorder?.observe(progressMeters: simulation?.progressMeters ?? (progressOffset + (tracker?.progressMeters ?? 0)),
                           cue: progress.cue, at: clock)
         guidance = ""
         switch progress.status {

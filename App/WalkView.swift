@@ -12,6 +12,7 @@ struct WalkView: View {
     @EnvironmentObject private var audio: CuePlayer
     @Environment(\.scenePhase) private var scenePhase
     @State private var query = ""
+    @State private var camera: MapCameraPosition = .automatic
     @FocusState private var editing: Bool
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -97,6 +98,10 @@ struct WalkView: View {
         .scrollDismissesKeyboard(.interactively)
         .background(Color.walkBackground.ignoresSafeArea())
         .onAppear { audio.checkOutput() }
+        .onChange(of: session.route?.id) { _, _ in camera = .automatic }
+        .onChange(of: session.takingShortcut) { _, active in
+            if active { audio.stop("Shortcut started.") }
+        }
         .task(id: scenePhase == .active && session.simulation?.state == .playing) {
             guard scenePhase == .active, session.simulation?.state == .playing else { return }
             var last = ProcessInfo.processInfo.systemUptime
@@ -284,6 +289,11 @@ struct WalkView: View {
                 }
                 action("End walk", "stop.fill", orange, session.end)
             }
+            if session.phase == .walking {
+                action(session.takingShortcut ? "Resume navigation" : "Taking a shortcut",
+                       session.takingShortcut ? "location.fill" : "point.topleft.down.to.point.bottomright.curvepath",
+                       .mint, session.toggleShortcut)
+            }
             Button(action: session.replan) {
                 Label("Find a new route from here", systemImage: "arrow.triangle.turn.up.right.diamond")
                     .frame(minHeight: 44)
@@ -401,7 +411,7 @@ struct WalkView: View {
             .formatted(.units(allowed: [.hours, .minutes], width: .abbreviated))
         return VStack(alignment: .leading, spacing: 8) {
             Text("\(distance) · \(duration)").font(.headline)
-            Map(interactionModes: []) {
+            Map(position: $camera, interactionModes: [.pan, .zoom]) {
                 MapPolyline(route.polyline).stroke(blue, lineWidth: 5)
                 if let destination = session.destination {
                     Marker(item: destination).tint(orange)
@@ -415,7 +425,23 @@ struct WalkView: View {
                 }
             }
             .id(route.id)
-            .frame(height: 200).clipShape(RoundedRectangle(cornerRadius: 16))
+            .frame(height: session.takingShortcut ? 320 : 240)
+            .overlay(alignment: .topTrailing) {
+                VStack(spacing: 4) {
+                    if let coordinate = session.simulation?.coordinate ?? location?.coordinate {
+                        Button {
+                            camera = .region(MKCoordinateRegion(center: coordinate,
+                                latitudinalMeters: 220, longitudinalMeters: 220))
+                        } label: {
+                            Image(systemName: "location.fill").frame(width: 44, height: 44)
+                        }.accessibilityLabel("Center on walker")
+                    }
+                    Button { camera = .automatic } label: {
+                        Image(systemName: "arrow.up.left.and.arrow.down.right").frame(width: 44, height: 44)
+                    }.accessibilityLabel("Show whole route")
+                }.background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14)).padding(10)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 16))
             if let location {
                 Text("Location accuracy: ±\(units.format(location.horizontalAccuracy, accuracy: true))")
                     .font(.subheadline).foregroundStyle(.secondary)

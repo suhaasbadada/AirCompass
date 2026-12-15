@@ -376,6 +376,35 @@ impl AirCompassRoute {
         location
     }
 
+    // During an intentional shortcut, do not consume turns or issue a cue
+    // until two consecutive fixes agree on an unambiguous forward rejoin.
+    fn shortcut(&mut self, point: AirCompassPoint, accuracy: f64, dt: f64) -> AirCompassProgress {
+        let waiting = AirCompassProgress::silent(UNCERTAIN);
+        let previous = self.pending_jump.take();
+        self.motion = None;
+        self.near_end = false;
+        self.far_fixes = 0;
+        let Some(fix) = point.project(self.origin) else {
+            return waiting;
+        };
+        if !(0.0..=10.0).contains(&accuracy) {
+            return waiting;
+        }
+        let (along, offset) = self.locate(fix);
+        if offset > 8.0
+            || (along < self.along + 12.0 && self.forecast.length_meters - along > ARRIVAL_METERS)
+            || self.ambiguous(fix, along, offset, accuracy)
+        {
+            return waiting;
+        }
+        self.pending_jump = Some(along);
+        if dt > 0.0 && dt <= 5.0 && previous.is_some_and(|s| (s - along).abs() <= 10.0) {
+            self.update(point, accuracy, dt)
+        } else {
+            waiting
+        }
+    }
+
     fn update(&mut self, point: AirCompassPoint, accuracy: f64, dt: f64) -> AirCompassProgress {
         if self.arrived {
             return AirCompassProgress::silent(ARRIVED);
@@ -487,6 +516,22 @@ pub unsafe extern "C" fn aircompass_route_create(
     // SAFETY: Count is bounded; the caller supplies readable storage.
     let points = unsafe { slice::from_raw_parts(points, count as usize) };
     AirCompassRoute::new(points).map_or(ptr::null_mut(), |route| Box::into_raw(Box::new(route)))
+}
+
+/// # Safety
+/// A non-null route must be a live handle from create, exclusively borrowed for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aircompass_route_shortcut(
+    route: *mut AirCompassRoute,
+    point: AirCompassPoint,
+    accuracy: f64,
+    dt: f64,
+) -> AirCompassProgress {
+    // SAFETY: The caller grants exclusive access for the duration of the update.
+    match unsafe { route.as_mut() } {
+        Some(route) => route.shortcut(point, accuracy, dt),
+        None => AirCompassProgress::silent(UNCERTAIN),
+    }
 }
 
 /// # Safety

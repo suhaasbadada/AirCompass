@@ -189,9 +189,18 @@ struct QuietStartTests {
         await automatic.rerouteTask!.value
         precondition(automatic.route?.id == replacement.id && automatic.pocketMode && manager.listening)
         feed(30, 55)
+        automatic.toggleShortcut()
+        for _ in 0..<25 { feed(65, 70) }
+        precondition(automatic.takingShortcut && automatic.rerouteTask == nil && requests == 3)
+        feed(30, 100)
+        precondition(automatic.takingShortcut)
+        feed(30, 101)
+        precondition(!automatic.takingShortcut && automatic.route?.id == replacement.id)
+        precondition(automatic.pocketMode && manager.listening)
+        feed(30, 106)
         automatic.end()
         precondition(!manager.listening && history.records.filter { !$0.isSimulation }.count == 1)
-        precondition(history.records.first(where: { !$0.isSimulation })!.progressMeters > 34)
-        print("Quiet Start, simulation, protected history, Pocket mode and manual/automatic rerouting passed")
+        precondition((39...43).contains(history.records.first(where: { !$0.isSimulation })!.progressMeters))
+        print("Quiet Start, simulation, protected history, Pocket mode, rerouting and shortcut rejoin passed")
     }
 }
