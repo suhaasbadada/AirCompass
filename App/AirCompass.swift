@@ -50,7 +50,8 @@ final class CuePlayer: ObservableObject {
                 return
             }
             if !engine.isRunning { try engine.start() }
-            player.scheduleBuffer(Cue.buffer(side, now: now), completionCallbackType: .dataPlayedBack) { [weak self] _ in
+            let buffer = try Cue.buffer(side, now: now)
+            player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
                 Task { @MainActor in
                     guard let self, self.generation == request else { return }
                     self.stop("Ready for another cue.")

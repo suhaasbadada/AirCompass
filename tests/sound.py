@@ -1,4 +1,4 @@
-"""Verify the 8-second Swift render without a physical audio output."""
+"""Verify the 8-second Rust/Swift render without a physical audio output."""
 from array import array
 import wave
 
@@ -17,4 +17,4 @@ for start in range(0, len(samples), 960):
         events.append((start // 960, peaks.index(max(peaks))))
     active = max(peaks) > 1000
 assert events == [(50, 0), (250, 1), (450, 0), (482, 0), (650, 1), (682, 1)], events
-print("Swift stereo timing, direction and level passed")
+print("Rust/Swift stereo timing, direction and level passed")

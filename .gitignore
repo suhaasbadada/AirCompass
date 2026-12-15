@@ -1,5 +1,6 @@
 .DS_Store
 .build/
+Core/target/
 AirCompass.xcodeproj/
 DerivedData/
 xcuserdata/

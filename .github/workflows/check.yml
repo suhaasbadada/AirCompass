@@ -3,16 +3,29 @@ on: [push, pull_request]
 permissions:
   contents: read
 jobs:
+  core:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: Core
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
   ios:
     runs-on: macos-15
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
       - run: sh render.sh
       - run: python3 tests/sound.py
       - run: brew install xcodegen
       - run: xcodegen generate
       - run: xcodebuild -project AirCompass.xcodeproj -scheme AirCompass -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
+      - run: xcodebuild -project AirCompass.xcodeproj -scheme AirCompass -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
   web:
     runs-on: ubuntu-latest
     timeout-minutes: 10

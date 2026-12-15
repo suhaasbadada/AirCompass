@@ -27,19 +27,20 @@ Ask someone to tap the four buttons in a random order while you look away. Can y
 
 ## Build for iPhone
 
-The SwiftUI app is a **foreground audio lab**, not a route planner. It uses AVFoundation to request mixing with other audio and checks the output before playing. Select your headphones first: Bluetooth audio profiles can also represent speakers. Test while stationary.
+The SwiftUI app is a **foreground audio lab**. A dependency-free Rust core synthesizes the 48 kHz stereo cues directly into Swift-owned buffers through a bounded C interface. Swift handles the UI, audio session and playback with AVFoundation. Select your headphones first: Bluetooth audio profiles can also represent speakers. Test while stationary.
 
-With Xcode, Homebrew and an iPhone running iOS 17 or later:
+On a Mac with full Xcode, Homebrew and [Rust via rustup](https://rustup.rs/) (current stable):
 
 ```sh
 git clone https://github.com/suhaasbadada/AirCompass.git
 cd AirCompass
 brew install xcodegen
+rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
 xcodegen generate
 open AirCompass.xcodeproj
 ```
 
-Select your signing team and a unique bundle identifier in Xcode, then run on the phone. Start with AirPods 5, a stereo output and no background audio. Try all four cues, then repeat with music or a podcast. The lab pauses when it leaves the foreground. It does not request microphone, motion or location access.
+Xcode builds the matching Rust static library for the iPhone or simulator automatically. Regenerate the project after changing `project.yml` or adding Swift files. Select your signing team and a unique bundle identifier in Xcode, then run on an iPhone with iOS 17 or later. Start with AirPods 5, a stereo output and no background audio. Try all four cues, then repeat with music or a podcast. The lab pauses when it leaves the foreground. It does not request microphone, motion or location access.
 
 ## Where this is going
 
@@ -52,7 +53,7 @@ These are experiments, not shipped navigation features. There is no App Store re
 
 ## Reproduce the sound check
 
-On macOS with a current Apple SDK, render the same Swift cue buffers used by the iPhone app and verify their timing, levels and stereo separation:
+Run `cargo test --locked --manifest-path Core/Cargo.toml` on any Rust host to check pitch, panning, timing and buffer boundaries. On macOS with the Command Line Tools and Rust, render the same Rust/Swift buffers used by the iPhone app:
 
 ```sh
 sh render.sh
@@ -60,6 +61,6 @@ python3 tests/sound.py
 open AirCompass.wav
 ```
 
-For the browser checks, install Playwright in a Python virtual environment, run `python3 -m playwright install chromium`, then `python3 tests/demo.py`. [CI](https://github.com/suhaasbadada/AirCompass/actions/workflows/check.yml) also builds the unsigned iOS simulator target.
+For the browser checks, install Playwright in a Python virtual environment, run `python3 -m playwright install chromium`, then `python3 tests/demo.py`. [CI](https://github.com/suhaasbadada/AirCompass/actions/workflows/check.yml) also checks Rust formatting and Clippy and builds unsigned iPhone and simulator apps.
 
 An independent project by [Suhaas Badada](https://github.com/suhaasbadada). Not affiliated with Apple or Google.
