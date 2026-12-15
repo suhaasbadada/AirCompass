@@ -31,9 +31,9 @@ struct WalkReplay {
         let turn = fix(5, 55, 0)!.cue!
         precondition(turn == .leftNow)
         let buffer = try turn.buffer()
-        precondition(buffer.frameLength == 27_840)
+        precondition(buffer.frameLength == 14_640)
         let channels = buffer.floatChannelData!
-        precondition(abs(channels[0][16_000]) > 7 * abs(channels[1][16_000]))
+        precondition(abs(channels[0][8_000]) > 7 * abs(channels[1][8_000]))
         precondition(fix(6, 60, 25)?.side == AIRCOMPASS_SIDE_NONE)
         precondition(fix(7, 60, 58)?.status == AIRCOMPASS_ROUTE_TRACKING)
         let arrival = fix(8, 60, 59)!
@@ -59,7 +59,8 @@ struct WalkReplay {
         }
         for cue in [Cue.uTurn, .wrongWay, .arrival] {
             let preview = try cue.buffer()
-            precondition(preview.frameLength == 43_200)
+            precondition((0.30...0.45).contains(cue.duration))
+            precondition(preview.frameLength == UInt32((cue.duration * Cue.rate).rounded()))
             let stereo = preview.floatChannelData!
             precondition(stereo[0][1234] == stereo[1][1234] && stereo[0][1234] != 0)
         }

@@ -54,7 +54,7 @@ struct WalkView: View {
                 if let route = session.route {
                     preview(route)
                 }
-                Text("One pulse means ahead. Two mean turn now. Preview the three-note signals in Sound check.")
+                Text("One pulse means ahead. A quick double means turn now. Preview all seven signals in Sound check.")
                     .font(.subheadline).foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)

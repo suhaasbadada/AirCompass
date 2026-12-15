@@ -29,6 +29,7 @@ enum Cue: UInt32 {
 
     static let rate = Double(aircompass_sample_rate())
     static let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2)!
+    var duration: TimeInterval { Double(aircompass_frames(rawValue)) / Self.rate }
 
     enum RenderError: Error { case unavailable }
 

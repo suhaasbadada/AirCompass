@@ -148,8 +148,8 @@ struct SoundLab: View {
                 HStack { preview(.leftAhead); preview(.rightAhead) }
                 HStack { preview(.leftNow); preview(.rightNow) }
                 preview(.uTurn, "High–low–high · planned reversal")
-                preview(.wrongWay, "Three low notes · check your route")
-                preview(.arrival, "Three rising notes · near the end")
+                preview(.wrongWay, "Falling pair · check your route")
+                preview(.arrival, "Soft rising chime · near the end")
             }.multilineTextAlignment(.center).padding(24)
         }
         .background(Color(red: 0.063, green: 0.094, blue: 0.176).ignoresSafeArea())

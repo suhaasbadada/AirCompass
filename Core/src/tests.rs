@@ -4,7 +4,7 @@ use std::ptr;
 #[test]
 fn four_cues_have_the_expected_pitch_pan_and_timing() {
     assert_eq!(aircompass_sample_rate(), 48_000);
-    for (now, frames) in [(0, 12_480), (1, 27_840)] {
+    for (now, frames) in [(0, 8_640), (1, 14_640)] {
         for (side, hz) in [(0, 660), (1, 880)] {
             let cue = 1 + 2 * side + now;
             assert_eq!(aircompass_frames(cue), frames);
@@ -24,48 +24,80 @@ fn four_cues_have_the_expected_pitch_pan_and_timing() {
                 assert!(near.abs() < 0.15);
                 assert_eq!(far, 0.12 * near);
             }
-            // Count rising zero crossings in the first 100 ms.
+            // The brief pitch settle adds less than one cycle over 100 ms.
             let cycles = main[..4800]
                 .windows(2)
                 .filter(|w| w[0] <= 0.0 && w[1] > 0.0)
                 .count();
-            assert_eq!(cycles * 10, hz);
+            assert!((hz..=hz + 10).contains(&(cycles * 10)));
             assert_eq!(main[0], 0.0);
-            assert!(main[12_479].abs() < 0.00001);
+            assert_eq!(*main.last().unwrap(), 0.0);
             assert!(main.iter().any(|s| s.abs() > 0.1));
             if now == 1 {
-                assert!(main[12_480..15_360].iter().all(|&s| s == 0.0));
-                assert_eq!(main[..12_480], main[15_360..]);
+                // The two distinct attacks are 150 ms apart.
+                assert!(main[5520..7200].iter().all(|&s| s == 0.0));
+                assert!(main[7200..7800].iter().any(|s| s.abs() > 0.1));
             }
         }
     }
 }
 
+// Estimate the amplitude of one pitch over a 40 ms window.
+fn level(samples: &[f32], start_ms: usize, hz: f64) -> f64 {
+    let (mut x, mut y) = (0.0, 0.0);
+    for (i, &sample) in samples[start_ms * 48..][..1920].iter().enumerate() {
+        let phase = TAU * hz * i as f64 / 48_000.0;
+        x += sample as f64 * phase.cos();
+        y += sample as f64 * phase.sin();
+    }
+    x.hypot(y) / 960.0
+}
+
 #[test]
-fn centered_patterns_have_distinct_three_note_contours() {
-    for (cue, cycles) in [
-        (U_TURN, [79, 40, 79]),
-        (WRONG_WAY, [33, 33, 33]),
-        (ARRIVAL, [53, 66, 79]),
+fn earcons_are_compact_smooth_and_have_distinct_melodic_shapes() {
+    for cue in [
+        LEFT_AHEAD,
+        RIGHT_AHEAD,
+        LEFT_NOW,
+        RIGHT_NOW,
+        U_TURN,
+        WRONG_WAY,
+        ARRIVAL,
     ] {
         let frames = aircompass_frames(cue);
-        assert_eq!(frames, 43_200);
+        assert!((7200..=21_600).contains(&frames));
         let mut left = vec![f32::NAN; frames as usize];
         let mut right = left.clone();
         let written =
             unsafe { aircompass_render(cue, left.as_mut_ptr(), right.as_mut_ptr(), frames) };
         assert_eq!(written, frames);
-        assert_eq!(left, right);
-        assert!(left.iter().all(|x| x.abs() < 0.11));
-        for (note, count) in left.chunks(15_360).zip(cycles) {
-            assert_eq!(
-                note[..4800]
-                    .windows(2)
-                    .filter(|w| w[0] <= 0.0 && w[1] > 0.0)
-                    .count(),
-                count
-            );
-            assert!(note[12_480..].iter().all(|&x| x == 0.0));
+        for channel in [&left, &right] {
+            assert_eq!((channel[0], *channel.last().unwrap()), (0., 0.));
+            assert!(channel.iter().all(|s| s.abs() < 0.15));
+            assert!(channel.windows(2).all(|w| (w[1] - w[0]).abs() < 0.022));
+        }
+        if matches!(cue, U_TURN | WRONG_WAY | ARRIVAL) {
+            assert_eq!(left, right);
+        }
+        match cue {
+            U_TURN => {
+                assert!(level(&left, 10, 740.) > 0.03);
+                assert!(level(&left, 100, 494.) > 0.03);
+                assert!(level(&left, 190, 740.) > 0.03);
+            }
+            WRONG_WAY => {
+                assert!(level(&left, 10, 440.) > 0.04);
+                assert!(level(&left, 150, 294.) > 0.04);
+            }
+            ARRIVAL => {
+                assert!(frames >= 16_800);
+                assert!(left.iter().all(|x| x.abs() < 0.09));
+                // All three voices coexist during the resolution.
+                assert!(level(&left, 155, 392.) > 0.004);
+                assert!(level(&left, 155, 587.) > 0.01);
+                assert!(level(&left, 155, 784.) > 0.025);
+            }
+            _ => {}
         }
     }
 }
