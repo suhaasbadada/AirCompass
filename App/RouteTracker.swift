@@ -1,5 +1,6 @@
 import CoreLocation
 import MapKit
+import SwiftUI
 
 // One tracker per preview. Pause/resume keep it alive so cues don't repeat.
 final class RouteTracker {
@@ -54,9 +55,144 @@ private extension AirCompassPoint {
 extension CLLocation {
     static let freshnessWindow: TimeInterval = 5
 
+    var isStationary: Bool {
+        (0...0.4).contains(speed) && (0...0.5).contains(speedAccuracy)
+    }
+
     func isFresh(at now: Date = Date()) -> Bool {
         (0...Self.freshnessWindow).contains(now.timeIntervalSince(timestamp)) &&
             CLLocationCoordinate2DIsValid(coordinate) && horizontalAccuracy.isFinite && horizontalAccuracy >= 0
+    }
+}
+
+// Core Location course is clockwise from true north, independent of which
+// way the phone is held. Never derive it from two jittering positions.
+struct WalkBearing: Equatable {
+    let degrees: Double
+
+    init?(_ reading: Double, accuracy: Double, previous: Self? = nil) {
+        guard (0..<360).contains(reading), (0...25).contains(accuracy) else { return nil }
+        guard let previous else { degrees = reading; return }
+        let delta = Self.difference(reading, previous.degrees)
+        // Suppress tiny shifts, but don't smooth across a real corner.
+        let step = abs(delta) < 5 ? 0 : abs(delta) < 35 ? delta / 2 : delta
+        degrees = (previous.degrees + step + 360).truncatingRemainder(dividingBy: 360)
+    }
+
+    init?(courseOf fix: CLLocation, at now: Date, previous: Self?) {
+        guard fix.isFresh(at: now), fix.horizontalAccuracy <= 10,
+              fix.speed.isFinite, fix.speed >= 0.8, fix.speedAccuracy >= 0,
+              fix.speed - fix.speedAccuracy >= 0.4 else { return nil }
+        self.init(fix.course, accuracy: fix.courseAccuracy, previous: previous)
+    }
+
+    var cardinal: String {
+        ["N", "NE", "E", "SE", "S", "SW", "W", "NW"][Int((degrees + 22.5) / 45) % 8]
+    }
+
+    // SwiftUI annotations face the screen. Only the difference between
+    // course and the rendered camera heading belongs on the arrow.
+    func relative(to heading: Double) -> Double { Self.difference(degrees, heading) }
+
+    private static func difference(_ angle: Double, _ reference: Double) -> Double {
+        let delta = (angle - reference).truncatingRemainder(dividingBy: 360)
+        return (delta + 540).truncatingRemainder(dividingBy: 360) - 180
+    }
+
+    init?(from a: MKMapPoint, to b: MKMapPoint) {
+        let width = MKMapSize.world.width
+        let east = b.x - a.x - ((b.x - a.x) / width).rounded() * width
+        let north = a.y - b.y // Mercator y increases southward.
+        guard hypot(east, north) > 0 else { return nil }
+        self.init((atan2(east, north) * 180 / .pi + 360).truncatingRemainder(dividingBy: 360), accuracy: 0)
+    }
+
+    // Seed only the camera, never a measured direction or a navigation cue.
+    static func tangent(_ line: MKPolyline, at meters: Double) -> Self? {
+        let points = UnsafeBufferPointer(start: line.points(), count: line.pointCount)
+        var remaining = meters
+        for (a, end) in zip(points, points.dropFirst()) {
+            var b = end
+            let width = MKMapSize.world.width
+            b.x += ((a.x - b.x) / width).rounded() * width
+            let length = a.distance(to: b)
+            if length > remaining + 0.5 { return Self(from: a, to: b) }
+            remaining = max(0, remaining - length)
+        }
+        return nil
+    }
+}
+
+// Display state only: never feed camera orientation back into matching.
+struct WalkFollow {
+    private(set) var enabled = false
+    private(set) var heading: WalkBearing?
+    private(set) var travel: WalkBearing?
+    private var pending: WalkBearing?
+    private var lastSample: Date?
+    private var lastCenter: CLLocation?
+    private var lastHeading: Double?
+
+    mutating func loseCourse() {
+        travel = nil
+        pending = nil
+        lastSample = nil
+    }
+
+    mutating func setFollowing(_ active: Bool) {
+        enabled = active
+        lastCenter = nil
+    }
+
+    mutating func observe(_ fix: CLLocation, at now: Date, start: @autoclosure () -> WalkBearing?) {
+        guard fix.isFresh(at: now), fix.horizontalAccuracy <= 10 else { loseCourse(); return }
+        if let lastSample {
+            guard fix.timestamp > lastSample else { return }
+            if fix.timestamp.timeIntervalSince(lastSample) > CLLocation.freshnessWindow { loseCourse() }
+        }
+        lastSample = fix.timestamp
+        if heading == nil { heading = start() }
+        guard let course = WalkBearing(courseOf: fix, at: now, previous: heading) else {
+            travel = nil
+            pending = nil
+            return
+        }
+        // A single bad course must not spin the map. A second, distinct
+        // reading confirms a corner or a genuine reversal even at low speed.
+        if let heading, abs(course.relative(to: heading.degrees)) >= 55,
+           pending.map({ abs(course.relative(to: $0.degrees)) > 30 }) ?? true {
+            pending = course
+            travel = nil
+            return
+        }
+        pending = nil
+        travel = course
+        heading = course
+    }
+
+    mutating func camera(at fix: CLLocation, simulated: WalkBearing? = nil) -> MapCamera? {
+        guard enabled else { return nil }
+        if let simulated { heading = simulated }
+        let angle = heading?.degrees ?? 0
+        if let lastCenter, let lastHeading {
+            let threshold = simulated != nil ? 2 : fix.isStationary
+                ? max(10, lastCenter.horizontalAccuracy + fix.horizontalAccuracy)
+                : min(8, max(4, fix.horizontalAccuracy))
+            let turning = heading.map { abs($0.relative(to: lastHeading)) >= 5 } ?? false
+            guard turning || lastCenter.distance(from: fix) >= threshold else { return nil }
+        }
+        lastCenter = fix
+        self.lastHeading = angle
+        // Leave a little more map in front of the walker for the next turn.
+        var center = MKMapPoint(fix.coordinate)
+        if heading != nil {
+            let offset = 8 * MKMapPointsPerMeterAtLatitude(fix.coordinate.latitude)
+            let radians = angle * .pi / 180
+            center.x += sin(radians) * offset
+            center.y -= cos(radians) * offset
+            center.x -= floor(center.x / MKMapSize.world.width) * MKMapSize.world.width
+        }
+        return MapCamera(centerCoordinate: center.coordinate, distance: 280, heading: angle, pitch: 0)
     }
 }
 
@@ -89,6 +225,10 @@ final class WalkSimulation {
         didSet { if ![1, 2, 5, 10].contains(speed) { speed = oldValue } }
     }
     var isBacktracking: Bool { turnAround != nil }
+    var bearing: WalkBearing? {
+        let a = path[segment - 1].point, b = path[segment].point
+        return isBacktracking ? WalkBearing(from: b, to: a) : WalkBearing(from: a, to: b)
+    }
     var canBacktrack: Bool { state == .playing && !isBacktracking && distance >= backtrackMeters }
 
     init?(_ polyline: MKPolyline) {

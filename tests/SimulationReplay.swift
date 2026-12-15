@@ -1,5 +1,6 @@
 import CoreLocation
 import MapKit
+import SwiftUI
 
 @main
 struct SimulationReplay {
@@ -23,6 +24,13 @@ struct SimulationReplay {
         precondition(walk([start]) == nil && walk([start, start]) == nil)
         precondition(walk([start, point(2, 0)]) == nil)
         let straight = walk([start, point(120, 0)])!
+        var follow = WalkFollow()
+        follow.setFollowing(true)
+        func camera(_ walk: WalkSimulation) -> MapCamera? {
+            let p = walk.coordinate
+            return follow.camera(at: CLLocation(latitude: p.latitude, longitude: p.longitude), simulated: walk.bearing)
+        }
+        precondition(camera(straight)?.heading == 90)
         precondition(straight.state == .playing && straight.speed == 1 && !straight.canBacktrack)
         straight.backtrack()
         straight.speed = 3
@@ -41,6 +49,7 @@ struct SimulationReplay {
         precondition(straight.canBacktrack)
         straight.backtrack()
         _ = straight.advance(seconds: 0.8)
+        precondition(camera(straight)?.heading == 270)
         precondition(straight.isBacktracking && abs(straight.distance - (before - 11.2)) < 0.001)
         straight.pause()
         let frozen = straight.distance
@@ -50,6 +59,7 @@ struct SimulationReplay {
         precondition(warning?.cue == .wrongWay && warning?.status == AIRCOMPASS_ROUTE_WRONG_WAY)
         precondition(straight.isBacktracking && !straight.canBacktrack)
         let recovery = straight.advance(seconds: 3)
+        precondition(camera(straight)?.heading == 90)
         precondition(!straight.isBacktracking && recovery?.status == AIRCOMPASS_ROUTE_TRACKING)
         precondition(finish(straight, step: 0.1) == [.arrival] && straight.state == .arrived)
 
@@ -63,11 +73,17 @@ struct SimulationReplay {
         precondition(turns.advance(seconds: 0.1)?.sound == AIRCOMPASS_CUE_NONE)
         precondition(turns.recentCues == [.leftAhead])
         precondition(turns.advance(seconds: 300)?.cue == .leftNow)
+        precondition(camera(turns)?.heading == 90)
         _ = turns.advance(seconds: 10)
+        precondition(camera(turns)?.heading == 0)
+        follow.setFollowing(false)
+        precondition(camera(turns) == nil)
         precondition(abs(turns.coordinate.longitude - corner.longitude) < 1e-7)
         precondition(abs(turns.coordinate.latitude - point(60, 7).latitude) < 1e-5)
         precondition(finish(turns, step: 300) == [.rightAhead, .rightNow, .arrival])
         precondition(turns.state == .arrived && turns.length - turns.distance < 8)
+        follow.setFollowing(true)
+        precondition(camera(turns)?.heading == 90)
         turns.play()
         precondition(turns.advance(seconds: 1) == nil)
         for speed in [1, 2, 5, 10] {
@@ -90,6 +106,7 @@ struct SimulationReplay {
         let crossing = walk([CLLocationCoordinate2D(latitude: 0, longitude: 179.9999),
                              CLLocationCoordinate2D(latitude: 0, longitude: -179.9999)])!
         precondition(abs(crossing.length - 22.24) < 0.1)
+        precondition(camera(crossing)?.heading == 90)
         _ = crossing.advance(seconds: 8)
         precondition(abs(crossing.coordinate.longitude) > 179.9999)
         precondition(finish(crossing, step: 1) == [.arrival])

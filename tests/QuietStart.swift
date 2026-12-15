@@ -5,6 +5,9 @@ private final class TestLocationManager: CLLocationManager {
     private(set) var listening = false
     var permission: CLAuthorizationStatus = .authorizedAlways
     override var authorizationStatus: CLAuthorizationStatus { permission }
+    var cached: CLLocation?
+    override var location: CLLocation? { cached }
+    override func requestLocation() { fatalError("Unexpected GPS request in replay") }
     var accuracy: CLAccuracyAuthorization = .fullAccuracy
     override var accuracyAuthorization: CLAccuracyAuthorization { accuracy }
     override func requestWhenInUseAuthorization() {}
@@ -14,6 +17,125 @@ private final class TestLocationManager: CLLocationManager {
 
 @main
 struct QuietStartTests {
+    // Exercise the real ranking → selection → preview → live session path.
+    // Supply synthetic search responses, directions, time and GPS only.
+    @MainActor static func outdoorReplay(history: WalkHistory, preferences: UserDefaults) async {
+        func point(_ east: Double, _ north: Double) -> CLLocationCoordinate2D {
+            CLLocationCoordinate2D(latitude: north / 111_195, longitude: east / 111_195)
+        }
+        func place(_ east: Double, _ city: String) -> MKMapItem {
+            let item = MKMapItem(placemark: MKPlacemark(coordinate: point(east, 140), addressDictionary: ["City": city]))
+            item.name = "River Market"
+            return item
+        }
+        let nearby = place(60, "Riverside"), distant = place(8000, "Lakeside")
+        let endpoint = nearby.placemark.coordinate
+        func route(_ points: [CLLocationCoordinate2D]) -> WalkingRoute {
+            WalkingRoute(polyline: MKPolyline(coordinates: points, count: points.count),
+                         distance: 200, expectedTravelTime: 150)!
+        }
+        let original = route([point(0, 0), point(60, 0), endpoint])
+        let manager = TestLocationManager()
+        var instant = Date(timeIntervalSinceReferenceDate: 500)
+        var requests = 0
+        let walk = WalkSession(history: history, preferences: preferences, makeManager: { manager }, now: { instant },
+                               directions: { start, destination in
+            precondition(destination === nearby)
+            requests += 1
+            if requests == 1 { return [original] }
+            let here = start.placemark.coordinate
+            return [route([here, CLLocationCoordinate2D(latitude: endpoint.latitude, longitude: here.longitude), endpoint])]
+        })
+        var cues: [Cue] = []
+        let subscription = walk.cues.sink { cues.append($0) }
+        defer { subscription.cancel() }
+        func fix(_ east: Double, _ north: Double, accuracy: Double = 4, age: Double = 0, speed: Double = 1) -> CLLocation {
+            CLLocation(coordinate: point(east, north), altitude: 0, horizontalAccuracy: accuracy, verticalAccuracy: 2,
+                       course: -1, courseAccuracy: -1, speed: speed, speedAccuracy: 0.2,
+                       timestamp: instant.addingTimeInterval(-age))
+        }
+        func feed(_ x: Double, _ y: Double, speed: Double = 1) {
+            instant.addTimeInterval(1)
+            walk.locationManager(manager, didUpdateLocations: [fix(x, y, speed: speed)])
+        }
+        manager.cached = fix(0, 0)
+        walk.resolvePlaces = { _ in [distant, nearby, nearby] }
+        walk.search("riv mar")
+        for await phase in walk.$phase.values where phase != .searching { break }
+        let matches = walk.results
+        precondition(matches.count == 2 && matches.first === nearby && matches.last === distant)
+        precondition(nearby.placemark.locality != distant.placemark.locality)
+        let reference = walk.resultReference!
+        precondition((150...155).contains(reference.distance(from: nearby.placemark.location!)))
+        precondition(reference.distance(from: distant.placemark.location!) > 7900)
+        walk.select(matches[0])
+        walk.useLocation()
+        feed(0, 0)
+        for await phase in walk.$phase.values where phase != .routing { break }
+        precondition(walk.phase == .preview && walk.route?.id == original.id && !manager.listening)
+        walk.start()
+        for x in 0...20 { feed(Double(x), x.isMultiple(of: 2) ? 2 : -2) }
+        feed(47, 0)
+        precondition(original.tracker.progressMeters < 21 && cues.isEmpty && walk.remaining == nil && !walk.canFollowFix)
+        feed(21, 0)
+        for i in 0..<15 {
+            feed(21, i.isMultiple(of: 2) ? 24 : 26, speed: 0)
+            precondition(walk.rerouteTask == nil && walk.remaining == nil && walk.guidance.isEmpty)
+            precondition(!walk.status.hasPrefix("Off route") && !walk.canFollowFix)
+        }
+        feed(22, 0)
+        precondition(walk.remaining != nil)
+        feed(22, 25)
+        instant.addTimeInterval(1)
+        walk.locationManager(manager, didUpdateLocations: [fix(22, 25, accuracy: 30, age: 0.5), fix(22, 25)])
+        precondition(!walk.status.contains("Off route") && walk.guidance.isEmpty)
+        feed(23, 0)
+        instant.addTimeInterval(6)
+        walk.locationManager(manager, didUpdateLocations: [fix(24, 0, age: 6)])
+        precondition(walk.location == nil && walk.remaining == nil && walk.guidance.isEmpty && walk.status.contains("GPS"))
+        for x in 24...58 { feed(Double(x), x.isMultiple(of: 2) ? 1 : -1) }
+        precondition(cues == [.leftAhead, .leftNow])
+        walk.pause()
+        feed(60, 0)
+        precondition(!manager.listening && walk.location == nil)
+        walk.start()
+        for y in 0...50 { feed(y.isMultiple(of: 2) ? 59 : 61, Double(y)) }
+        precondition(requests == 1 && walk.route?.id == original.id && walk.rerouteTask == nil)
+        var west = 60
+        for x in (20..<60).reversed() {
+            west = x
+            feed(Double(x), 50)
+            if let task = walk.rerouteTask { await task.value; break }
+        }
+        let recovery = 40 - west // seconds since the first >19 m lateral offset
+        precondition((3...12).contains(recovery) && requests == 2 && walk.route?.id != original.id)
+        let replacement = walk.route!.polyline
+        let endpointError = replacement.points()[replacement.pointCount - 1].distance(to: MKMapPoint(endpoint))
+        precondition(walk.destination === nearby && endpointError < 0.1)
+        for y in 51...140 { feed(Double(west), Double(y)) }
+        for x in (west + 1)...60 { feed(Double(x), 140) }
+        precondition(walk.phase == .arrived && !manager.listening && requests == 2)
+        precondition(cues == [.leftAhead, .leftNow, .rightAhead, .rightNow, .arrival])
+        print("Outdoor: two same-name places, 15 s stationary drift, zero false replans; detour recovered in \(recovery) s; exact endpoint, 4 correct turn cues and one arrival")
+        walk.end()
+
+        let parallel = route([point(0, 0), point(60, 0), point(60, 14), point(0, 14)])
+        walk.select(nearby)
+        walk.preview([parallel])
+        walk.start()
+        feed(5, 0)
+        for i in 0..<16 {
+            instant.addTimeInterval(1)
+            walk.locationManager(manager, didUpdateLocations: [fix(5, i.isMultiple(of: 2) ? 11 : 7, accuracy: 8)])
+            precondition(walk.remaining == nil && walk.guidance.isEmpty && walk.rerouteTask == nil)
+            precondition(!walk.canFollowFix && walk.phase == .walking && parallel.tracker.progressMeters < 5.1)
+        }
+        feed(6, 0)
+        precondition(walk.remaining != nil && walk.canFollowFix && requests == 2 && cues.count == 5)
+        print("Parallel legs: 16 ambiguous fixes, no false progress, cues or reroutes; recovered on next clear fix")
+        walk.end()
+    }
+
     @MainActor static func main() async {
         func point(_ east: Double, _ north: Double) -> CLLocationCoordinate2D {
             CLLocationCoordinate2D(latitude: north / 111_195, longitude: east / 111_195)
@@ -79,6 +201,8 @@ struct QuietStartTests {
         let suite = UUID().uuidString
         let preferences = UserDefaults(suiteName: suite)!
         defer { preferences.removePersistentDomain(forName: suite) }
+        let acceptanceHistory = WalkHistory(directory: directory.appendingPathComponent("outdoor"))
+        await outdoorReplay(history: acceptanceHistory, preferences: preferences)
         let session = WalkSession(history: history, preferences: preferences)
         var triggered: [Cue] = []
         let subscription = session.cues.sink { triggered.append($0) }
@@ -378,6 +502,51 @@ struct QuietStartTests {
         feed(30, 56)
         precondition(automatic.phase == .walking && automatic.remaining != nil)
         automatic.end()
+
+        // Briefly retracing a street and then recovering must not replan.
+        // Continuing past the single warning should request a new path.
+        for recoverBeforeReply in [true, false] {
+            signals.removeAll()
+            let outbound = option([start, point(0, 140), end], seconds: 180)
+            automatic.select(destination)
+            automatic.preview([outbound])
+            automatic.start()
+            let before = requests
+            for y in 0...70 { feed(0, Double(y)) }
+            for y in (60..<70).reversed() { feed(0, Double(y)) }
+            for y in 61...75 { feed(0, Double(y)) }
+            precondition(signals.isEmpty && automatic.rerouteTask == nil && automatic.remaining != nil)
+            for y in (36..<75).reversed() {
+                feed(0, Double(y))
+                if automatic.rerouteTask != nil { break }
+            }
+            let pendingRoute = automatic.rerouteTask!
+            let reply = await replies.next()!
+            let y = automatic.location!.coordinate.latitude * 111_195
+            precondition((40...53).contains(y) && signals == [.wrongWay] && automatic.guidance.isEmpty)
+            let back = option([point(0, y), point(0, 140), end], seconds: 90)
+            let onward = option([point(0, y), point(0, -20), point(60, -20), end], seconds: 210)
+            if recoverBeforeReply {
+                for step in 1...8 { feed(0, y + Double(step)) }
+                precondition(pendingRoute.isCancelled && automatic.rerouteTask == nil)
+            } else {
+                for step in 1...6 { feed(0, y - Double(step)) }
+            }
+            reply.resume(returning: [back, onward])
+            await pendingRoute.value
+            if recoverBeforeReply {
+                for step in 9...30 { feed(0, y + Double(step)) }
+                precondition(automatic.route?.id == outbound.id)
+            } else {
+                precondition(automatic.route?.id == onward.id)
+                for step in 7...27 { feed(0, y - Double(step)) }
+            }
+            precondition(signals == [.wrongWay] && requests == before + 1 && automatic.remaining != nil)
+            precondition(automatic.destination === destination && automatic.rerouteTask == nil)
+            print("Retrace: 10 m recovery silent; sustained reversal requested at \(Int((75 - y).rounded())) m, one warning, one request, late reply \(recoverBeforeReply ? "discarded" : "adopted onward route")")
+            automatic.end()
+        }
+        signals.removeAll()
 
         // The selected alternative ends 60 m from the fastest route. Maps
         // snaps each replacement another 22 m east, 44 m in total.
