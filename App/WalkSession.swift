@@ -2,6 +2,23 @@ import Combine
 import CoreLocation
 import MapKit
 
+enum DistanceUnits: String {
+    case metric, imperial
+
+    static var current: Self {
+        UserDefaults.standard.string(forKey: "distanceUnits").flatMap(Self.init(rawValue:)) ?? .metric
+    }
+
+    func format(_ meters: Double, accuracy: Bool = false) -> String {
+        let large = meters / (self == .metric ? 1000 : 1609.344)
+        if large >= 1 && !accuracy {
+            return large.formatted(.number.precision(.fractionLength(0...2))) + (self == .metric ? " km" : " mi")
+        }
+        let small = self == .metric ? meters : meters / 0.3048
+        return small.rounded(accuracy ? .up : .toNearestOrAwayFromZero).formatted() + (self == .metric ? " m" : " ft")
+    }
+}
+
 @MainActor
 final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationManagerDelegate {
     enum Phase { case idle, searching, origin, routing, preview, walking, paused, arrived, simulation }
@@ -125,7 +142,7 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
             return
         }
         if (phase == .routing && location == nil) || phase == .walking {
-            status = phase == .walking ? "Waiting for GPS accuracy of ±10 m or better…" : "Finding a starting point…"
+            status = phase == .walking ? "Waiting for GPS accuracy of ±\(DistanceUnits.current.format(10)) or better…" : "Finding a starting point…"
             listeningSince = Date()
             manager.startUpdatingLocation()
             armTimeout()
@@ -368,23 +385,24 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
             status = "Off route. Return to the line or end this walk to plan another. Cues are silent."
         case AIRCOMPASS_ROUTE_TRACKING:
             status = "Following the walking route."
-            let meters = Int(progress.distance_meters.rounded())
+            let distance = DistanceUnits.current.format(Double(progress.distance_meters))
             switch progress.side {
             case AIRCOMPASS_SIDE_U_TURN:
-                guidance = "U-turn in \(meters) m"
+                guidance = "U-turn in \(distance)"
                 guidanceSymbol = Cue.uTurn.symbol
             case AIRCOMPASS_SIDE_LEFT, AIRCOMPASS_SIDE_RIGHT:
                 let left = progress.side == AIRCOMPASS_SIDE_LEFT
-                guidance = "\(left ? "Left" : "Right") in \(meters) m"
+                guidance = "\(left ? "Left" : "Right") in \(distance)"
                 guidanceSymbol = left ? Cue.leftAhead.symbol : Cue.rightAhead.symbol
             default:
                 guidanceSymbol = "figure.walk"
-                guidance = "\(meters) m to the end"
+                guidance = "\(distance) to the end"
             }
         default:
             if let location, location.horizontalAccuracy > 10 {
-                let accuracy = location.horizontalAccuracy.rounded(.up).formatted(.number)
-                status = "GPS is ±\(accuracy) m. Cues need ±10 m or better. Try open sky."
+                let units = DistanceUnits.current
+                let accuracy = units.format(location.horizontalAccuracy, accuracy: true)
+                status = "GPS is ±\(accuracy). Cues need ±\(units.format(10)) or better. Try open sky."
             } else {
                 status = "Route match uncertain even with good accuracy. Check the map. Cues are silent."
             }

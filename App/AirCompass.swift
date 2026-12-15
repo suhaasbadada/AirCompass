@@ -5,6 +5,7 @@ import UIKit
 
 @main
 struct AirCompass: App {
+    @AppStorage("appearance") private var appearance = Appearance.system
     @StateObject private var audio = CuePlayer()
     @StateObject private var history = WalkHistory()
     @Environment(\.scenePhase) private var phase
@@ -15,10 +16,11 @@ struct AirCompass: App {
                 WalkView(history: history).tabItem { Label("Walk", systemImage: "figure.walk") }
                 SoundLab().tabItem { Label("Sound check", systemImage: "headphones") }
                 HistoryView().tabItem { Label("History", systemImage: "waveform") }
+                SettingsView().tabItem { Label("Settings", systemImage: "gearshape") }
             }
             .environmentObject(audio)
             .environmentObject(history)
-            .preferredColorScheme(.dark)
+            .preferredColorScheme(appearance.scheme)
             .onChange(of: phase) { _, state in
                 if state != .active { audio.stop("Audio paused.") }
             }
@@ -172,7 +174,7 @@ struct SoundLab: View {
                 preview(.arrival, "Soft rising chime · near the end")
             }.multilineTextAlignment(.center).padding(24)
         }
-        .background(Color(red: 0.063, green: 0.094, blue: 0.176).ignoresSafeArea())
+        .background(Color.walkBackground.ignoresSafeArea())
         .onAppear { audio.checkOutput() }
         .onDisappear { audio.stop("Sound check stopped.") }
     }

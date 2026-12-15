@@ -5,6 +5,8 @@ import UIKit
 
 @MainActor
 struct WalkView: View {
+    @AppStorage("distanceUnits") private var units = DistanceUnits.metric
+    @AppStorage("keepAwake") private var keepAwake = true
     @StateObject private var session: WalkSession
     @EnvironmentObject private var audio: CuePlayer
     @Environment(\.scenePhase) private var scenePhase
@@ -40,10 +42,10 @@ struct WalkView: View {
             VStack(alignment: .leading, spacing: 16) {
                 Label(heading, systemImage: session.simulation == nil ? "figure.walk" : "play.circle.fill")
                     .font(.title2.bold()).accessibilityAddTraits(.isHeader)
-                    .foregroundStyle(session.simulation == nil ? .white : orange)
+                    .foregroundStyle(session.simulation == nil ? Color.primary : Color.rightInk)
                 if let destination = session.destination {
                     Text(destination.name ?? destination.placemark.title ?? "Destination")
-                        .font(.headline).foregroundStyle(blue)
+                        .font(.headline).foregroundStyle(Color.leftInk)
                 }
                 if planning { searchField }
                 if !session.guidance.isEmpty {
@@ -70,7 +72,7 @@ struct WalkView: View {
             .padding(20)
         }
         .scrollDismissesKeyboard(.interactively)
-        .background(Color(red: 0.063, green: 0.094, blue: 0.176).ignoresSafeArea())
+        .background(Color.walkBackground.ignoresSafeArea())
         .onAppear { audio.checkOutput() }
         .onReceive(session.cues) { cue in
             if scenePhase == .active { audio.play(cue, enqueue: session.simulation != nil) }
@@ -86,7 +88,7 @@ struct WalkView: View {
                 last = now
             }
         }
-        .onChange(of: session.isGuiding && scenePhase == .active, initial: true) { _, active in
+        .onChange(of: keepAwake && session.isGuiding && scenePhase == .active, initial: true) { _, active in
             UIApplication.shared.isIdleTimerDisabled = active
         }
         .onChange(of: session.simulation?.state) { _, state in
@@ -126,7 +128,7 @@ struct WalkView: View {
                 .submitLabel(.search)
                 .onSubmit(search)
                 .padding(.horizontal, 14).frame(minHeight: 50)
-                .background(.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 16))
+                .background(.primary.opacity(0.09), in: RoundedRectangle(cornerRadius: 16))
             Button(action: search) {
                 Image(systemName: "magnifyingglass").font(.headline)
                     .frame(width: 50, height: 50)
@@ -158,7 +160,7 @@ struct WalkView: View {
                 }
                 .multilineTextAlignment(.leading)
                 .frame(minHeight: 44).padding(12)
-                .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 16))
+                .background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 16))
             }
             .buttonStyle(.plain)
         }
@@ -200,7 +202,7 @@ struct WalkView: View {
     private func simulationControls(_ walk: WalkSimulation) -> some View {
         VStack(spacing: 12) {
             ProgressView(value: walk.distance, total: walk.length) {
-                Text("\(Int(walk.distance)) of \(Int(walk.length)) m · \(walk.isBacktracking ? "Walking back" : "Simulated")")
+                Text("\(units.format(walk.distance)) of \(units.format(walk.length)) · \(walk.isBacktracking ? "Walking back" : "Simulated")")
                     .font(.subheadline.monospacedDigit())
             }.tint(orange)
             if walk.state == .playing || walk.state == .paused {
@@ -221,7 +223,7 @@ struct WalkView: View {
             }
             if walk.state == .playing {
                 Button(walk.isBacktracking ? "Returning to the route automatically"
-                       : walk.canBacktrack ? "Simulate walking back" : "Walking back available after 26 m",
+                       : walk.canBacktrack ? "Simulate walking back" : "Walking back available after \(units.format(26))",
                        action: session.backtrack)
                     .disabled(!walk.canBacktrack)
             }
@@ -256,7 +258,7 @@ struct WalkView: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(single ? "Walking route" : option.id == fastest?.id ? "Fastest"
                                  : option.id == quiet ? "Longest quiet start" : "Alternative")
-                                .font(.headline).foregroundStyle(selected ? blue : .primary)
+                                .font(.headline).foregroundStyle(selected ? Color.leftInk : .primary)
                             if let first = option.firstCue {
                                 Text(first.seconds < 1 ? "\(first.cue.name) at the start"
                                      : "\(first.cue.name) in ~\(time(first.seconds))")
@@ -271,10 +273,10 @@ struct WalkView: View {
                         Spacer()
                         if !single {
                             Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                                .foregroundStyle(selected ? blue : .secondary)
+                                .foregroundStyle(selected ? Color.leftInk : .secondary)
                         }
                     }
-                    .padding(12).background(.white.opacity(selected ? 0.10 : 0.04),
+                    .padding(12).background(.primary.opacity(selected ? 0.10 : 0.04),
                                             in: RoundedRectangle(cornerRadius: 14))
                 }
                 .buttonStyle(.plain).multilineTextAlignment(.leading)
@@ -293,8 +295,7 @@ struct WalkView: View {
 
     private func preview(_ route: WalkingRoute) -> some View {
         let location = session.location
-        let distance = Measurement(value: route.distance, unit: UnitLength.meters)
-            .formatted(.measurement(width: .abbreviated, usage: .road))
+        let distance = units.format(route.distance)
         let duration = Duration.seconds(route.expectedTravelTime)
             .formatted(.units(allowed: [.hours, .minutes], width: .abbreviated))
         return VStack(alignment: .leading, spacing: 8) {
@@ -315,7 +316,7 @@ struct WalkView: View {
             .id(route.id)
             .frame(height: 200).clipShape(RoundedRectangle(cornerRadius: 16))
             if let location {
-                Text("Location accuracy: ±\(location.horizontalAccuracy.rounded(.up), format: .number) m")
+                Text("Location accuracy: ±\(units.format(location.horizontalAccuracy, accuracy: true))")
                     .font(.subheadline).foregroundStyle(.secondary)
             }
         }

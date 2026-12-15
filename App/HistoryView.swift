@@ -2,8 +2,8 @@ import SwiftUI
 import UIKit
 
 private let midnight = Color(red: 0.063, green: 0.094, blue: 0.176)
-private let leftBlue = Color(red: 0.46, green: 0.79, blue: 1)
-private let rightOrange = Color(red: 1, green: 0.67, blue: 0.46)
+private let leftBlue = Color.leftInk
+private let rightOrange = Color.rightInk
 
 private func color(for cue: Cue) -> Color {
     switch cue {
@@ -19,13 +19,9 @@ private func clock(_ seconds: TimeInterval) -> String {
     return time.formatted(.time(pattern: time >= .seconds(3600) ? .hourMinuteSecond : .minuteSecond))
 }
 
-private func progress(_ meters: Double) -> String {
-    if meters < 1000 { return "\(meters.rounded().formatted()) m" }
-    return "\((meters / 1000).formatted(.number.precision(.fractionLength(0...2)))) km"
-}
-
 @MainActor
 struct HistoryView: View {
+    @AppStorage("distanceUnits") private var units = DistanceUnits.metric
     @EnvironmentObject private var history: WalkHistory
     @EnvironmentObject private var audio: CuePlayer
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -83,7 +79,7 @@ struct HistoryView: View {
                     }
                 }.padding(20)
             }
-            .background(midnight.ignoresSafeArea())
+            .background(Color.walkBackground.ignoresSafeArea())
             .navigationTitle("History").navigationBarTitleDisplayMode(.inline)
             .navigationDestination(for: UUID.self) { id in
                 if let record = history.records.first(where: { $0.id == id }) {
@@ -105,7 +101,7 @@ struct HistoryView: View {
             if simulated {
                 Text("Simulated walks don’t count toward walk totals.")
             } else {
-                Text("Estimated route progress: \(progress(records.reduce(0) { $0 + $1.progressMeters }))")
+                Text("Estimated route progress: \(units.format(records.reduce(0) { $0 + $1.progressMeters }))")
                 Text("Adds the farthest point reached on each route, not distance walked.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
@@ -117,13 +113,13 @@ struct HistoryView: View {
             VStack(alignment: .leading, spacing: 5) {
                 Text(record.startedAt.formatted(date: .abbreviated, time: .shortened)).font(.headline)
                 let state = record.completed ? "Completed" : "Ended"
-                Text("\(state) · \(clock(record.activeDuration)) · \(progress(record.progressMeters)) est.")
+                Text("\(state) · \(clock(record.activeDuration)) · \(units.format(record.progressMeters)) est.")
                     .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
                 SoundprintTimeline(events: record.events, duration: record.activeDuration).frame(height: 46)
             }
             Image(systemName: "chevron.right").foregroundStyle(.secondary)
         }
-        .padding(14).background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 16))
+        .padding(14).background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 16))
         .accessibilityElement(children: .combine)
     }
 
@@ -134,7 +130,7 @@ struct HistoryView: View {
             LazyVStack(alignment: .leading, spacing: 14) {
                 Text(record.startedAt.formatted(date: .long, time: .shortened)).font(.headline)
                 Label(record.completed ? "Completed" : "Ended", systemImage: record.completed ? "checkmark.circle" : "stop.circle")
-                Text("Farthest route progress: \(progress(record.progressMeters)) estimated")
+                Text("Farthest route progress: \(units.format(record.progressMeters)) estimated")
                 VStack(alignment: .leading, spacing: 8) {
                     Text(record.isSimulation ? "Virtual time · \(clock(record.activeDuration))"
                          : "Active time · \(clock(record.activeDuration))").font(.headline)
@@ -143,7 +139,7 @@ struct HistoryView: View {
                     Text("Longest cue-free stretch · \(clock(record.longestQuiet))")
                 }
                 .monospacedDigit().padding(16)
-                .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 18))
+                .background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 18))
                 if record.truncated {
                     Text("Partial Soundprint. Only the first \(record.events.count) cues were saved.").foregroundStyle(.yellow)
                 }
@@ -180,7 +176,7 @@ struct HistoryView: View {
                 }
             }.padding(20)
         }
-        .background(midnight.ignoresSafeArea())
+        .background(Color.walkBackground.ignoresSafeArea())
         .navigationTitle(record.isSimulation ? "Rehearsal Soundprint" : "Walk Soundprint")
         .toolbar {
             Button(record.isSimulation ? "Delete rehearsal" : "Delete walk", systemImage: "trash", role: .destructive) {
@@ -281,7 +277,7 @@ private struct SoundprintTimeline: View {
             }
             for tick in 0...48 {
                 let h: CGFloat = tick.isMultiple(of: 6) ? 5 : 1.5
-                bar(12 + span * CGFloat(tick) / 48, mid - h, mid + h, 1, .white.opacity(0.45))
+                bar(12 + span * CGFloat(tick) / 48, mid - h, mid + h, 1, .primary.opacity(0.45))
             }
             for event in events {
                 let x = 12 + span * (duration > 0 ? min(1, max(0, event.offset / duration)) : 0)
