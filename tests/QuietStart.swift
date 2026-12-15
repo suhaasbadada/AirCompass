@@ -291,6 +291,25 @@ struct QuietStartTests {
         precondition(signals == [.arrival])
         automatic.end()
 
+        signals.removeAll()
+        automatic.select(destination)
+        automatic.preview([option([start, point(40, 0)], seconds: 30)])
+        automatic.start()
+        automatic.leaveForeground(background: true)
+        feed(10, 0)
+        instant.addTimeInterval(7)
+        automatic.locationManager(manager, didUpdateLocations: [fix(36, 0), fix(36, 0)])
+        precondition(automatic.phase == .walking && signals.isEmpty)
+        instant.addTimeInterval(7)
+        automatic.locationManager(manager, didUpdateLocations: [fix(36, 0, age: 2), fix(39, 0, age: 1),
+                                                                 fix(25, 0)])
+        precondition(automatic.phase == .walking && signals.isEmpty, "Old batch entries caused arrival")
+        instant.addTimeInterval(7)
+        automatic.locationManager(manager, didUpdateLocations: [fix(39, 0), fix(36, 0, age: 1)])
+        precondition(automatic.phase == .arrived && signals == [.arrival] && !manager.listening,
+                     "Two fresh endpoint fixes in one callback must confirm arrival")
+        automatic.end()
+
         // The fastest candidate matches the new fix but ends at the wrong
         // place. Another matches the request position only, before we moved.
         let wrong = option([point(30, 40), point(30, 59)], seconds: 15)
@@ -312,6 +331,52 @@ struct QuietStartTests {
         precondition(signals == [.arrival, .rightAhead])
         feed(30, 56)
         precondition(automatic.phase == .walking && automatic.remaining != nil)
+        automatic.end()
+
+        // The selected alternative ends 60 m from the fastest route. Maps
+        // snaps each replacement another 22 m east, 44 m in total.
+        let selected = option([start, point(60, 0), end], seconds: 160)
+        let nearby = option([point(30, 40), point(82, 140)], seconds: 100)
+        let drifted = option([point(-20, 40), point(104, 140)], seconds: 90)
+        automatic.select(destination)
+        automatic.preview([option([start, point(0, 140)], seconds: 120), selected])
+        automatic.chooseRoute(selected.id)
+        automatic.start()
+        for _ in 0..<5 { feed(30, 40) }
+        let firstReroute = automatic.rerouteTask!
+        let firstAnswer = await replies.next()!
+        firstAnswer.resume(returning: [nearby])
+        await firstReroute.value
+        precondition(automatic.route?.id == nearby.id)
+        for _ in 0..<20 { feed(-20, 40) }
+        let secondReroute = automatic.rerouteTask!
+        let secondAnswer = await replies.next()!
+        secondAnswer.resume(returning: [drifted])
+        await secondReroute.value
+        precondition(automatic.route?.id == nearby.id && automatic.remaining == nil,
+                     "Consecutive reroutes drifted 44 m from the selected endpoint")
+
+        automatic.replan()
+        automatic.preview([drifted])
+        precondition(automatic.phase == .paused && automatic.route?.id == nearby.id)
+        automatic.replan()
+        let valid = option([point(-20, 40), end], seconds: 110)
+        let alternate = option([point(-20, 40), point(82, 140)], seconds: 130)
+        automatic.preview([drifted, valid, alternate])
+        precondition(automatic.phase == .preview && automatic.choices.map(\.id) == [valid.id, alternate.id])
+        automatic.chooseRoute(alternate.id)
+        automatic.start()
+        automatic.replan()
+        automatic.preview([drifted])
+        precondition(automatic.phase == .paused && automatic.route?.id == alternate.id)
+        automatic.end()
+
+        automatic.select(MKMapItem.forCurrentLocation())
+        automatic.preview([drifted])
+        automatic.start()
+        automatic.replan()
+        automatic.preview([option([start, point(104, 140)], seconds: 150)])
+        precondition(automatic.phase == .preview, "A new walk inherited the previous endpoint")
         automatic.end()
 
         // Each lookup ignores cancellation. The session must release its

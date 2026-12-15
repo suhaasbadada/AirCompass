@@ -36,9 +36,9 @@ struct SoundprintReplay {
         // A self-generated category change may leave the route intact. A new
         // device, call profile, format, suppression or interruption must not
         // inherit a simulation queue, even if the previous node looks live.
-        let first = CuePlayback(route: stereo, simulation: true)
-        let next = CuePlayback(route: stereo, simulation: true)
-        let preview = CuePlayback(route: stereo, simulation: false)
+        let first = CuePlayback(route: stereo, kind: .simulation)
+        let next = CuePlayback(route: stereo, kind: .simulation)
+        let preview = CuePlayback(route: stereo, kind: .standard)
         precondition(first.canAppend(next, engineRunning: true, playerRunning: true))
         precondition(!first.canAppend(preview, engineRunning: true, playerRunning: true))
         precondition(!preview.canAppend(next, engineRunning: true, playerRunning: true))
@@ -47,7 +47,7 @@ struct SoundprintReplay {
         for changed in [route(nil), route("B"), call, route(channels: 1), route(rate: 44100),
                         route(mono: true), route(short: true), route(allowed: false), route(muted: true)] {
             precondition(!first.canContinue(on: changed, engineRunning: true, playerRunning: true))
-            precondition(!first.canAppend(CuePlayback(route: changed, simulation: true),
+            precondition(!first.canAppend(CuePlayback(route: changed, kind: .simulation),
                                           engineRunning: true, playerRunning: true))
         }
 
@@ -63,11 +63,11 @@ struct SoundprintReplay {
 
         // Calls can enter and exit on the same headset. Neither the transition
         // nor a late call completion may play over or cancel fresh stereo.
-        let pitch = CuePlayback(route: call, simulation: false)
+        let pitch = CuePlayback(route: call, kind: .standard)
         precondition(state.schedule(preview) && refresh(call) && state.current == nil)
         precondition(state.schedule(pitch) && !refresh(call))
         precondition(refresh(stereo) && state.current == nil)
-        let restored = CuePlayback(route: stereo, simulation: false)
+        let restored = CuePlayback(route: stereo, kind: .standard)
         precondition(state.schedule(restored) && !state.finish(pitch))
         precondition(state.finish(restored) && !state.finish(restored))
 
@@ -77,7 +77,7 @@ struct SoundprintReplay {
         state.stop(blockedOn: suppressed)
         precondition(!refresh(suppressed) && refresh(stereo) && state.current == nil)
         for unavailable in [suppressed, route(muted: true), route(nil)] {
-            let playing = CuePlayback(route: stereo, simulation: true)
+            let playing = CuePlayback(route: stereo, kind: .simulation)
             precondition(state.schedule(playing) && refresh(unavailable))
             precondition(refresh(stereo) && !state.finish(playing) && state.current == nil)
         }
@@ -85,12 +85,12 @@ struct SoundprintReplay {
         // An unplug/replug can finish before main sees the event. An append
         // shares the old queue's fate; a fresh graph after the event does not.
         let unplug = DispatchTime(uptimeNanoseconds: 200)
-        let queued = CuePlayback(route: stereo, simulation: true)
+        let queued = CuePlayback(route: stereo, kind: .simulation)
         precondition(state.schedule(first, at: DispatchTime(uptimeNanoseconds: 100)))
         precondition(state.schedule(queued, at: DispatchTime(uptimeNanoseconds: 300)))
         precondition(refresh(stereo, invalidatedAt: unplug))
         precondition(state.current == nil && !state.finish(queued))
-        let reconnected = CuePlayback(route: stereo, simulation: true)
+        let reconnected = CuePlayback(route: stereo, kind: .simulation)
         precondition(state.schedule(reconnected, at: DispatchTime(uptimeNanoseconds: 400)))
         precondition(!refresh(stereo, invalidatedAt: unplug))
 
@@ -98,12 +98,37 @@ struct SoundprintReplay {
         state.stop()
         state.stop()
         precondition(refresh(stereo) && state.current == nil)
-        let resumed = CuePlayback(route: stereo, simulation: true)
+        let resumed = CuePlayback(route: stereo, kind: .simulation)
         precondition(state.schedule(resumed) && !state.finish(reconnected) && state.finish(resumed))
+
+        // Unlock passes through inactive after the live walk has already ended.
+        // Only the actual Pocket chime retains the exception until completion.
+        let arrival = CuePlayback(route: stereo, kind: .walk(.arrival, simulation: false, pocketEnabled: true))
+        precondition(CuePlayback.Kind.walk(.arrival, simulation: false, pocketEnabled: false) == .standard)
+        precondition(CuePlayback.Kind.walk(.arrival, simulation: true, pocketEnabled: true) == .simulation)
+        precondition(CuePlayback.Kind.walk(.leftNow, simulation: false, pocketEnabled: true) == .standard)
+        precondition(state.schedule(arrival) && state.playingPocketArrival)
+        precondition(!refresh(stereo) && state.playingPocketArrival)
+        precondition(state.finish(arrival) && !state.playingPocketArrival)
+        precondition(state.schedule(arrival))
+        state.stop()
+        precondition(state.schedule(preview) && !state.playingPocketArrival && !state.finish(arrival))
+        state.stop()
+
+        // An interruption posted before a fresh queue must not tear it down
+        // when main catches up. An append still belongs to the old queue.
+        let began = DispatchTime(uptimeNanoseconds: 200)
+        precondition(state.schedule(first, at: DispatchTime(uptimeNanoseconds: 100)))
+        precondition(state.schedule(next, at: DispatchTime(uptimeNanoseconds: 300)))
+        precondition(state.interrupt(at: began) && !state.finish(next))
+        precondition(state.schedule(arrival, at: DispatchTime(uptimeNanoseconds: 400)))
+        precondition(!state.interrupt(at: began) && state.playingPocketArrival)
+        precondition(state.interrupt(at: DispatchTime(uptimeNanoseconds: 500)))
+        precondition(!state.playingPocketArrival && !state.finish(arrival))
 
         // Reset can arrive with or without a preceding services-lost event.
         for lost in [true, false] {
-            let old = CuePlayback(route: call, simulation: true)
+            let old = CuePlayback(route: call, kind: .simulation)
             precondition(state.schedule(old))
             if lost {
                 state.mediaServices(available: false)
@@ -112,7 +137,7 @@ struct SoundprintReplay {
             }
             state.mediaServices(available: true)
             precondition(refresh(stereo) && state.current == nil)
-            let fresh = CuePlayback(route: stereo, simulation: false)
+            let fresh = CuePlayback(route: stereo, kind: .standard)
             precondition(state.schedule(fresh) && !state.finish(old) && state.finish(fresh))
         }
     }

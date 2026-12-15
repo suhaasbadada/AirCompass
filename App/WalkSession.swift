@@ -2,6 +2,10 @@ import Combine
 import CoreLocation
 import MapKit
 
+private extension WalkingRoute {
+    var endpoint: MKMapPoint { polyline.points()[polyline.pointCount - 1] }
+}
+
 enum DistanceUnits: String {
     case metric, imperial
 
@@ -50,6 +54,7 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
     private(set) var rerouteTask: Task<Void, Never>?
     private var offRouteSince: Date?
     private var retryAfter = Date.distantPast
+    private var walkEndpoint: MKMapPoint?
     // Add progress from previous routes and subtract bypassed stretches.
     private var progressOffset = 0.0
     private var recorder: WalkRecorder?
@@ -321,7 +326,9 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
             calculateRoute(from: Self.startItem(fix), to: destination)
         } else if phase == .walking, let tracker {
             let before = tracker.progressMeters
-            guard let progress = tracker.update(fix, at: time, shortcut: takingShortcut) else { return }
+            let prior = locations.lazy.filter { $0.timestamp >= listeningSince && $0.timestamp < fix.timestamp }
+                .max(by: { $0.timestamp < $1.timestamp })
+            guard let progress = tracker.update(fix, at: time, shortcut: takingShortcut, prior: prior) else { return }
             location = fix
             armTimeout()
             if takingShortcut {
@@ -432,19 +439,22 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
         }
     }
 
+    private func routeOptions(_ routes: [WalkingRoute]) -> [WalkingRoute] {
+        let options = WalkingRoute.choices(routes)
+        // Maps may snap the final segment differently. Measure every replacement
+        // from the selected walk, so small shifts can't accumulate across replans.
+        guard let walkEndpoint else { return options }
+        return options.filter { $0.endpoint.distance(to: walkEndpoint) <= 30 }
+    }
+
     private func finishReroute(_ routes: [WalkingRoute]) {
         rerouteTask = nil
         guard phase == .walking, let original = route else { return }
         let time = now()
         guard let latest = location, latest.isFresh(at: time) else { loseFix(); return }
         retryAfter = time.addingTimeInterval(20)
-        // A match at the walker alone can lead to a different destination.
-        // Allow some variation in where Maps snaps the final walking segment.
-        let end = original.polyline.points()[original.polyline.pointCount - 1]
-        for candidate in WalkingRoute.choices(routes) {
-            let path = candidate.polyline
-            guard path.points()[path.pointCount - 1].distance(to: end) <= 30,
-                  let match = candidate.tracker.update(latest, at: time),
+        for candidate in routeOptions(routes) {
+            guard let match = candidate.tracker.update(latest, at: time),
                   match.status == AIRCOMPASS_ROUTE_TRACKING else { continue }
             progressOffset += original.tracker.progressMeters
             choices = [candidate]
@@ -458,9 +468,10 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
     }
 
     func preview(_ routes: [WalkingRoute]) {
-        let options = WalkingRoute.choices(routes)
+        let options = routeOptions(routes)
         guard let fastest = options.first else {
-            fail("No supported walking routes. Try another destination.")
+            fail(replanning ? "No reliable route to your destination. Your original walk is paused."
+                : "No supported walking routes. Try another destination.")
             return
         }
         if replanning {
@@ -480,7 +491,8 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
     }
 
     func start() {
-        guard phase == .preview || phase == .paused, manualStart == nil, tracker != nil else { return }
+        guard phase == .preview || phase == .paused, manualStart == nil, let route else { return }
+        if walkEndpoint == nil { walkEndpoint = route.endpoint }
         if phase == .preview { beginRecording() } else { recorder?.resume(at: clock) }
         phase = .walking
         location = nil
@@ -520,6 +532,7 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
         simulation = nil
         manualStart = nil
         route = nil
+        walkEndpoint = nil
         location = nil
         destination = nil
         results = []
@@ -558,6 +571,7 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
         choices = []
         location = nil
         route = nil
+        walkEndpoint = nil
         guidance = ""
         phase = .origin
         status = message
