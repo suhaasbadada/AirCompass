@@ -1,16 +1,54 @@
 import AVFoundation
 
 enum CueOutput: Equatable {
-    case stereo, pitch, unavailable
+    case stereo, pitch, unavailable(String)
+}
 
-    static func select(headphones: Bool, handsFree: Bool, channels: Int, monoAudio: Bool,
-                       shortPrompts: Bool, promptsAllowed: Bool, replay: Bool) -> Self {
-        guard headphones, channels > 0, promptsAllowed else { return .unavailable }
+// Compare the actual output, not just the route-change reason. Changing our
+// own session category can post a notification without changing the output.
+struct CueRoute: Equatable {
+    let headphoneID: String?
+    let handsFree: Bool
+    let channels: Int
+    let sampleRate: Double
+    let monoAudio: Bool
+    let shortPrompts: Bool
+    let promptsAllowed: Bool
+
+    func output(replay: Bool) -> CueOutput {
+        guard headphoneID != nil else {
+            return .unavailable("Connect headphones and select them in Control Center.")
+        }
+        guard channels > 0, sampleRate > 0 else {
+            return .unavailable("Headphones aren’t ready. Reconnect and try Sound check.")
+        }
+        guard promptsAllowed else {
+            return .unavailable("iOS has paused prompts. Try again after microphone use ends.")
+        }
         if handsFree || shortPrompts {
-            guard !replay else { return .unavailable }
+            if replay { return .unavailable("Replay needs stereo headphones outside a call.") }
             if handsFree || channels == 1 || monoAudio { return .pitch }
         }
-        return channels >= 2 && !monoAudio ? .stereo : .unavailable
+        if monoAudio { return .unavailable("For stereo cues, turn off Mono Audio in Accessibility → Audio & Visual.") }
+        guard channels >= 2 else { return .unavailable("Select stereo headphones in Control Center.") }
+        return .stereo
+    }
+}
+
+struct CuePlayback {
+    let id = UUID()
+    let route: CueRoute
+    let simulation: Bool
+
+    func canContinue(on current: CueRoute, engineRunning: Bool, disconnected: Bool = false) -> Bool {
+        // A rapid disconnect/reconnect can report the original UID again.
+        !disconnected && engineRunning && route == current
+    }
+
+    // Only consecutive simulation cues may share a queue. Never restart a
+    // stopped node: its scheduled buffers can belong to a previous route.
+    func canAppend(_ next: CuePlayback, engineRunning: Bool, playerRunning: Bool) -> Bool {
+        simulation && next.simulation && playerRunning && canContinue(on: next.route, engineRunning: engineRunning)
     }
 }
 
