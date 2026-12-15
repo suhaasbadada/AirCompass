@@ -20,26 +20,28 @@ struct WalkView: View {
 
     private var heading: String {
         switch session.phase {
-        case .idle, .searching: "Plan a walk"
+        case .idle, .searching: session.choosingStart ? "Search for a start" : "Plan a walk"
+        case .origin: "Where from?"
         case .routing: "Finding a route"
         case .preview: "Route preview"
         case .walking: "Walking"
         case .paused: "Walk paused"
         case .arrived: "Walk complete"
+        case .simulation: "Simulation · No GPS"
         }
     }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Label(heading, systemImage: "figure.walk")
+                Label(heading, systemImage: session.simulation == nil ? "figure.walk" : "play.circle.fill")
                     .font(.title2.bold()).accessibilityAddTraits(.isHeader)
-                if planning {
-                    searchField
-                } else if let destination = session.destination {
+                    .foregroundStyle(session.simulation == nil ? .white : orange)
+                if let destination = session.destination {
                     Text(destination.name ?? destination.placemark.title ?? "Destination")
                         .font(.headline).foregroundStyle(blue)
                 }
+                if planning { searchField }
                 if !session.guidance.isEmpty {
                     Label(session.guidance, systemImage: session.guidanceSymbol).font(.title.bold())
                 }
@@ -49,7 +51,10 @@ struct WalkView: View {
                     }
                     Text(session.status)
                 }
-                if session.phase == .idle { results } else { controls }
+                if session.phase == .idle {
+                    if session.choosingStart { Button("Change destination", action: session.end) }
+                    results
+                } else { controls }
                 Label(audio.status, systemImage: "headphones")
                 if let route = session.route {
                     preview(route)
@@ -64,15 +69,31 @@ struct WalkView: View {
         .background(Color(red: 0.063, green: 0.094, blue: 0.176).ignoresSafeArea())
         .onAppear { audio.checkOutput() }
         .onReceive(session.cues) { cue in
-            if scenePhase == .active { audio.play(cue) }
+            if scenePhase == .active { audio.play(cue, enqueue: session.simulation != nil) }
+        }
+        .task(id: scenePhase == .active && session.simulation?.state == .playing) {
+            guard scenePhase == .active, session.simulation?.state == .playing else { return }
+            var last = ProcessInfo.processInfo.systemUptime
+            while !Task.isCancelled && session.simulation?.state == .playing {
+                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+                guard !Task.isCancelled, scenePhase == .active else { return }
+                let now = ProcessInfo.processInfo.systemUptime
+                session.advanceSimulation(seconds: now - last)
+                last = now
+            }
+        }
+        .onChange(of: session.isGuiding && scenePhase == .active, initial: true) { _, active in
+            UIApplication.shared.isIdleTimerDisabled = active
+        }
+        .onChange(of: session.simulation?.state) { _, state in
+            if state == .paused || state == .unsupported { audio.stop("Simulation audio stopped.") }
         }
         .onChange(of: session.phase) { previous, current in
-            UIApplication.shared.isIdleTimerDisabled = current == .walking
-            if previous == .arrived || (previous == .walking && current != .arrived) {
+            if previous == .simulation || previous == .arrived || (previous == .walking && current != .arrived) {
                 audio.stop("Walking cues stopped.")
             }
-            if current == .walking || current == .preview { audio.checkOutput() }
-            if current == .preview { query = "" }
+            if current == .walking || current == .preview || current == .simulation { audio.checkOutput() }
+            if current == .preview || current == .origin { query = "" }
         }
         .onChange(of: scenePhase) { _, state in
             if state == .inactive { session.pause() }
@@ -80,7 +101,9 @@ struct WalkView: View {
         }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
-            if session.phase == .walking || session.phase == .arrived { audio.stop("Walking cues stopped.") }
+            if session.isGuiding || session.phase == .arrived || session.simulation != nil {
+                audio.stop("Walking cues stopped.")
+            }
             session.leaveScreen()
         }
     }
@@ -93,8 +116,8 @@ struct WalkView: View {
 
     private var searchField: some View {
         HStack {
-            TextField("Place or address", text: $query)
-                .accessibilityLabel("Destination")
+            TextField(session.choosingStart ? "Starting place" : "Place or address", text: $query)
+                .accessibilityLabel(session.choosingStart ? "Starting place" : "Destination")
                 .focused($editing)
                 .submitLabel(.search)
                 .onSubmit(search)
@@ -106,7 +129,7 @@ struct WalkView: View {
                     .background(blue, in: RoundedRectangle(cornerRadius: 16))
                     .foregroundStyle(.black)
             }
-            .accessibilityLabel("Search for destination")
+            .accessibilityLabel(session.choosingStart ? "Search for start" : "Search for destination")
             .disabled(searchTerm.isEmpty)
         }
         .disabled(session.phase == .searching)
@@ -139,10 +162,18 @@ struct WalkView: View {
 
     @ViewBuilder private var controls: some View {
         switch session.phase {
+        case .origin:
+            action("Use my location", "location.fill", blue, session.useLocation)
+            action("Search for a start", "magnifyingglass", orange, session.searchForStart)
+            Button("Change destination", action: session.end)
         case .preview:
-            action("Start walk", "figure.walk", blue, session.start)
-                .disabled(session.route == nil)
-            action("Change destination", "magnifyingglass", orange, session.end)
+            if session.manualStart == nil {
+                action("Start walk", "figure.walk", blue, session.start)
+            }
+            action("Simulate Walk", "play.circle.fill", orange, session.simulate)
+            Button("Change destination", action: session.end)
+        case .simulation:
+            if let walk = session.simulation { simulationControls(walk) }
         case .walking, .paused:
             let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout())
             layout {
@@ -153,10 +184,44 @@ struct WalkView: View {
                 }
                 action("End walk", "stop.fill", orange, session.end)
             }
-        case .searching, .routing: action("Cancel", "xmark", orange, session.end)
+        case .searching, .routing:
+            if session.waitingForStart { Button("Search for a start instead", action: session.searchForStart) }
+            action("Cancel", "xmark", orange, session.end)
         case .arrived: action("Finish walk", "checkmark", blue, session.end)
         case .idle: EmptyView()
         }
+    }
+
+    private func simulationControls(_ walk: WalkSimulation) -> some View {
+        VStack(spacing: 12) {
+            ProgressView(value: walk.distance, total: walk.length) {
+                Text("\(Int(walk.distance)) of \(Int(walk.length)) m · \(walk.isBacktracking ? "Walking back" : "Simulated")")
+                    .font(.subheadline.monospacedDigit())
+            }.tint(orange)
+            if walk.state == .playing || walk.state == .paused {
+                Picker("Speed", selection: Binding(get: { walk.speed }, set: { session.setSpeed($0) })) {
+                    ForEach([1, 2, 5, 10], id: \.self) { speed in Text("\(speed)×").tag(speed) }
+                }.pickerStyle(.segmented)
+            }
+            HStack {
+                if walk.state == .playing {
+                    action("Pause", "pause.fill", blue, session.pause)
+                } else if walk.state == .paused {
+                    action("Play", "play.fill", blue, session.resumeSimulation)
+                }
+                action("Restart", "arrow.counterclockwise", orange) {
+                    audio.stop("Restarting simulation.")
+                    session.restartSimulation()
+                }
+            }
+            if walk.state == .playing {
+                Button(walk.isBacktracking ? "Returning to the route automatically"
+                       : walk.canBacktrack ? "Simulate walking back" : "Walking back available after 26 m",
+                       action: session.backtrack)
+                    .disabled(!walk.canBacktrack)
+            }
+            Button("End simulation", action: session.endSimulation)
+        }.buttonStyle(.plain)
     }
 
     private func action(
@@ -183,7 +248,10 @@ struct WalkView: View {
                 if let destination = session.destination {
                     Marker(item: destination).tint(orange)
                 }
-                if let location {
+                if let walk = session.simulation {
+                    Marker("Simulated", systemImage: "figure.walk", coordinate: walk.coordinate)
+                        .tint(orange)
+                } else if let location {
                     Marker("Your location", systemImage: "location.fill", coordinate: location.coordinate)
                         .tint(blue)
                 }

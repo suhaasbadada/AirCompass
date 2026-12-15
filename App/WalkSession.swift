@@ -4,11 +4,13 @@ import MapKit
 
 @MainActor
 final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationManagerDelegate {
-    enum Phase { case idle, searching, routing, preview, walking, paused, arrived }
+    enum Phase { case idle, searching, origin, routing, preview, walking, paused, arrived, simulation }
 
     @Published private(set) var phase = Phase.idle
     @Published private(set) var results: [MKMapItem] = []
     @Published private(set) var destination: MKMapItem?
+    @Published private(set) var manualStart: MKMapItem?
+    @Published private(set) var simulation: WalkSimulation?
     @Published private(set) var route: MKRoute?
     @Published private(set) var location: CLLocation?
     @Published private(set) var status = "Search for a destination to preview a walking route."
@@ -16,18 +18,22 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
     @Published private(set) var guidanceSymbol = "figure.walk"
     let cues = PassthroughSubject<Cue, Never>()
 
-    private let manager = CLLocationManager()
+    var isGuiding: Bool { phase == .walking || simulation?.state == .playing }
+    var choosingStart: Bool { destination != nil && (phase == .idle || phase == .searching) }
+    var waitingForStart: Bool { phase == .routing && manualStart == nil && location == nil }
+
+    // Searching for both endpoints and simulating require no location manager.
+    private lazy var manager: CLLocationManager = {
+        let manager = CLLocationManager()
+        manager.delegate = self
+        manager.desiredAccuracy = kCLLocationAccuracyBest
+        manager.activityType = .fitness
+        return manager
+    }()
     private var tracker: RouteTracker?
     private var request: Task<Void, Never>?
     private var timeout: Task<Void, Never>?
     private var listeningSince: Date?
-
-    override init() {
-        super.init()
-        manager.delegate = self
-        manager.desiredAccuracy = kCLLocationAccuracyBest
-        manager.activityType = .fitness
-    }
 
     func search(_ query: String) {
         guard phase == .idle, !query.isEmpty else { return }
@@ -42,23 +48,40 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
                 guard let self, !Task.isCancelled else { return }
                 results = response.mapItems
                 phase = .idle
-                status = results.isEmpty ? "No matches. Try another address." : "Choose a destination."
+                status = results.isEmpty ? "No matches. Try another address."
+                    : choosingStart ? "Choose a starting point." : "Choose a destination."
             } catch {
-                if !Task.isCancelled { self?.fail("Search failed. \(error.localizedDescription)") }
+                guard let self, !Task.isCancelled else { return }
+                phase = .idle
+                status = "Search failed. \(error.localizedDescription)"
             }
         }
     }
 
     func select(_ item: MKMapItem) {
         guard phase == .idle else { return }
-        destination = item
-        phase = .routing
-        if manager.authorizationStatus == .notDetermined {
-            status = "Allow location while using AirCompass to find your starting point."
-            manager.requestWhenInUseAuthorization()
-        } else {
-            checkPermission()
+        results = []
+        if let destination {
+            manualStart = item
+            calculateRoute(from: item, to: destination)
+            return
         }
+        destination = item
+        phase = .origin
+        status = "Use your location to walk, or search for a start to simulate without GPS."
+    }
+
+    func searchForStart() {
+        guard phase == .origin || waitingForStart else { return }
+        stopListening()
+        phase = .idle
+        status = "Search for a starting point for the simulation."
+    }
+
+    func useLocation() {
+        guard phase == .origin else { return }
+        phase = .routing
+        checkPermission()
     }
 
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
@@ -66,14 +89,19 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
     }
 
     private func checkPermission() {
-        guard phase != .idle, phase != .searching else { return }
-        guard manager.authorizationStatus == .authorizedWhenInUse || manager.authorizationStatus == .authorizedAlways,
+        guard manualStart == nil, phase == .routing || phase == .walking else { return }
+        guard manager.authorizationStatus != .notDetermined else {
+            status = "Allow location while using AirCompass to find your starting point."
+            manager.requestWhenInUseAuthorization()
+            return
+        }
+        guard manager.authorizationStatus != .denied, manager.authorizationStatus != .restricted,
               manager.accuracyAuthorization == .fullAccuracy else {
-            fail("Enable While Using the App and Precise Location in Settings, then select a destination.")
+            fail("Enable While Using the App and Precise Location in Settings, or search for a simulation start.")
             return
         }
         if (phase == .routing && location == nil) || phase == .walking {
-            status = "Waiting for a precise location…"
+            status = phase == .walking ? "Waiting for GPS accuracy of ±10 m or better…" : "Finding a starting point…"
             listeningSince = Date()
             manager.startUpdatingLocation()
             armTimeout()
@@ -102,7 +130,7 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
             guard fix.isFresh(), fix.horizontalAccuracy <= 30 else { return }
             stopListening()
             location = fix
-            calculateRoute(from: fix, to: destination)
+            calculateRoute(from: MKMapItem(placemark: MKPlacemark(coordinate: fix.coordinate)), to: destination)
         } else if phase == .walking, let progress = tracker?.update(fix) {
             location = fix
             armTimeout()
@@ -121,10 +149,11 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
         }
     }
 
-    private func calculateRoute(from start: CLLocation, to destination: MKMapItem) {
+    private func calculateRoute(from start: MKMapItem, to destination: MKMapItem) {
+        phase = .routing
         status = "Finding a walking route…"
         let directions = MKDirections.Request()
-        directions.source = MKMapItem(placemark: MKPlacemark(coordinate: start.coordinate))
+        directions.source = start
         directions.destination = destination
         directions.transportType = .walking
         request = Task { [weak self] in
@@ -142,7 +171,8 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
                 self.tracker = tracker
                 route = walk
                 phase = .preview
-                status = "Check the route and your headphones. Keep this screen open during your walk."
+                status = manualStart == nil ? "Check the route and headphones. Simulate indoors or start a live walk."
+                    : "Simulation only · Starting at \(start.name ?? "the chosen place"). No GPS needed."
             } catch {
                 if !Task.isCancelled { self?.fail("Walking directions failed. \(error.localizedDescription)") }
             }
@@ -150,13 +180,18 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
     }
 
     func start() {
-        guard phase == .preview || phase == .paused, tracker != nil else { return }
+        guard phase == .preview || phase == .paused, manualStart == nil, tracker != nil else { return }
         phase = .walking
         location = nil
         checkPermission()
     }
 
     func pause() {
+        if let simulation, simulation.state == .playing {
+            simulation.pause()
+            status = "Simulation paused."
+            return
+        }
         guard phase == .walking else { return }
         stopListening()
         phase = .paused
@@ -166,7 +201,7 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
     }
 
     func leaveScreen() {
-        if phase == .walking { pause() }
+        pause()
         if phase == .searching || phase == .routing { end() }
     }
 
@@ -176,6 +211,8 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
         stopListening()
         phase = .idle
         tracker = nil
+        simulation = nil
+        manualStart = nil
         route = nil
         location = nil
         destination = nil
@@ -186,34 +223,97 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
 
     private func stopListening() {
         tracker?.breakContinuity()
-        listeningSince = nil
-        manager.stopUpdatingLocation()
+        if listeningSince != nil {
+            listeningSince = nil
+            manager.stopUpdatingLocation()
+        }
         timeout?.cancel()
         timeout = nil
     }
 
     private func fail(_ message: String) {
-        let choices = results
-        end()
-        results = choices
+        stopListening()
+        request?.cancel()
+        manualStart = nil
+        tracker = nil
+        location = nil
+        route = nil
+        guidance = ""
+        phase = .origin
         status = message
+    }
+
+    func simulate() {
+        guard phase == .preview, let route else { return }
+        guard let replay = WalkSimulation(route.polyline) else {
+            status = "This route cannot be simulated. Try another route."
+            return
+        }
+        stopListening()
+        location = nil
+        simulation = replay
+        phase = .simulation
+        status = "Following a virtual walker. No live GPS."
+    }
+
+    func resumeSimulation() {
+        guard let simulation, simulation.state == .paused else { return }
+        simulation.play()
+        status = "Resuming simulation…"
+    }
+
+    func setSpeed(_ speed: Int) {
+        objectWillChange.send()
+        simulation?.speed = speed
+    }
+
+    func backtrack() {
+        objectWillChange.send()
+        simulation?.backtrack()
+    }
+
+    func restartSimulation() {
+        guard let simulation else { return }
+        simulation.restart()
+        guidance = ""
+        status = "Restarting simulation…"
+    }
+
+    func endSimulation() {
+        guard simulation != nil else { return }
+        simulation = nil
+        guidance = ""
+        phase = .preview
+        status = manualStart == nil ? "Simulation ended. Start a live walk or simulate again."
+            : "Simulation ended. Choose a new destination to start a live walk."
+    }
+
+    func advanceSimulation(seconds: Double) {
+        guard let simulation, simulation.state == .playing else { return }
+        if let progress = simulation.advance(seconds: seconds) { apply(progress) }
+        if simulation.state == .unsupported {
+            guidance = ""
+            status = "Simulation stopped. The route endpoint could not be confirmed."
+        }
     }
 
     private func apply(_ progress: AirCompassProgress) {
         guidance = ""
         switch progress.status {
         case AIRCOMPASS_ROUTE_ARRIVED:
-            stopListening()
-            phase = .arrived
+            if simulation == nil {
+                stopListening()
+                phase = .arrived
+            }
             guidance = Cue.arrival.name
             guidanceSymbol = Cue.arrival.symbol
-            status = "Near the end of the route. Check your destination."
+            status = simulation == nil ? "Near the end of the route. Check your destination." : "Simulated arrival."
         case AIRCOMPASS_ROUTE_WRONG_WAY:
             guidance = Cue.wrongWay.name
             guidanceSymbol = Cue.wrongWay.symbol
             status = "Moving back along the route. Check the map before changing direction."
         case AIRCOMPASS_ROUTE_AMBIGUOUS:
-            status = "Route sections overlap here. Check the map. Cues are silent."
+            status = "Two parts of the route are too close to tell apart. Check the map. Cues are silent."
         case AIRCOMPASS_ROUTE_OFF_ROUTE:
             status = "Off route. Return to the line or end this walk to plan another. Cues are silent."
         case AIRCOMPASS_ROUTE_TRACKING:
@@ -232,7 +332,12 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
                 guidance = "\(meters) m to the end"
             }
         default:
-            status = "Position uncertain. Cues are silent until tracking improves."
+            if let location, location.horizontalAccuracy > 10 {
+                let accuracy = location.horizontalAccuracy.rounded(.up).formatted(.number)
+                status = "GPS is ±\(accuracy) m. Cues need ±10 m or better. Try open sky."
+            } else {
+                status = "Route match uncertain even with good accuracy. Check the map. Cues are silent."
+            }
         }
         if let cue = progress.cue { cues.send(cue) }
     }

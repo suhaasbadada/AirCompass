@@ -67,10 +67,13 @@ final class CuePlayer: ObservableObject {
         [.bluetoothA2DP, .bluetoothLE, .headphones].contains(output.portType)
     }
 
-    func play(_ cue: Cue) {
+    func play(_ cue: Cue, enqueue: Bool = false) {
         generation += 1
         let request = generation
-        player.stop()
+        // Simulation can cross two cue boundaries within a single sound.
+        // Schedule in order on the same node, and let only the final buffer
+        // deactivate the session. Manual previews still replace one another.
+        if !enqueue { player.stop() }
         do {
             try session.setCategory(.playback, mode: .default, options: .mixWithOthers)
             try session.setActive(true)
@@ -92,7 +95,7 @@ final class CuePlayer: ObservableObject {
                     self.stop("Ready for another cue.")
                 }
             }
-            player.play()
+            if !player.isPlaying { player.play() }
             status = "Playing · \(output.portName)"
         } catch {
             stop("Audio unavailable. Check your output and try again.")

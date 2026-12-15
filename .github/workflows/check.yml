@@ -24,6 +24,8 @@ jobs:
       - run: python3 tests/sound.py
       - run: sh Tools/build-mac.sh App/RouteTracker.swift tests/WalkReplay.swift -o .build/replay
       - run: .build/replay
+      - run: sh Tools/build-mac.sh App/RouteTracker.swift tests/SimulationReplay.swift -o .build/simReplay
+      - run: .build/simReplay
       - run: brew install xcodegen
       - run: xcodegen generate
       - run: xcodebuild -project AirCompass.xcodeproj -scheme AirCompass -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build

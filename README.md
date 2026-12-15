@@ -51,14 +51,23 @@ Xcode builds the matching Rust library automatically. Regenerate the project aft
 2. In the **AirCompass** target’s **Signing & Capabilities**, leave automatic signing enabled, select your **Personal Team** and choose a unique bundle identifier such as `com.yourname.AirCompass`. No paid capabilities or API keys are required.
 3. Select the phone as the run destination and press **⌘R**. If prompted, trust the developer under **General → VPN & Device Management**. Run again from Xcode when free provisioning expires (typically seven days).
 
-### Test a walk
+### Simulate a walk indoors
+
+1. In **Walk**, search for a destination and select it. Choose **Search for a start** and pick a starting place. Apple Maps supplies a real walking route between the two places without a GPS fix. If you're already waiting for GPS, tap **Search for a start instead**.
+2. Check the map and tap **Simulate Walk**. The orange walker follows the route at 1.4 m/s at **1×**. Try **2×**, **5×** or **10×**, pause and play, or restart from the beginning. The same Rust tracker and headphone cues run on a separate virtual clock.
+3. After 26 m, tap **Simulate walking back** on a straight stretch. The marker retraces 26 m and then resumes toward the destination automatically. Ambiguous geometry may suppress the warning. A confirmed arrival ends playback.
+4. **End simulation** returns to the preview. A manually selected start is simulation-only. To walk for real, choose your destination and **Use my location**. Simulation also works on a GPS-based preview and never advances its live tracker.
+
+### Test a live walk
 
 1. Start stationary with **AirPods 5**. Confirm the selected stereo output and try all seven buttons in **Sound check**, first in quiet and then over a podcast. Bluetooth output profiles can also represent speakers.
-2. In **Walk**, search for a nearby place, choose a result and allow **While Using the App** with **Precise Location**. Check the route, total distance and estimated time. A failed search, unavailable GPS or missing walking route should show a message rather than a substitute route.
-3. Tap **Start walk** on a familiar path. Keep the screen open. Look for distance to the next turn, location accuracy and headphone status. Compare the cues with the actual path. Don’t rely on the prototype to cross streets.
+2. In **Walk**, search for a nearby place, choose a result, tap **Use my location** and allow **While Using the App** with **Precise Location**. Check the route, total distance and estimated time. A failed search, unavailable GPS or missing walking route should show a message rather than a substitute route.
+3. Tap **Start walk** on a familiar path. Look for distance to the next turn, location accuracy and headphone status. Live cues require estimated accuracy of ±10 m or better and a clear match to the route. Try open sky if the estimate is poor. Don’t rely on the prototype to cross streets.
 4. Try **Pause → Resume**, switching tabs, locking the screen and disconnecting headphones. Leaving the walk pauses tracking; resume explicitly. Without stereo output, check that the app reports the problem rather than playing through the phone. **End walk** clears the route.
 
-Location is requested after selecting a destination. Search, map display and walking directions use Apple Maps services, including the route endpoints. The app keeps progress in memory, doesn’t record a location history and requests neither background location nor microphone access.
+The screen stays awake during active foreground guidance or simulation. Pausing, finishing or leaving the screen restores automatic sleep. Manually locking the phone or switching apps pauses playback and tracking; resume explicitly.
+
+Location is requested only for **Use my location**. Search, map display and walking directions use Apple Maps services, including the route endpoints. The app keeps progress in memory, doesn’t record a location history and requests neither background location nor microphone access.
 
 ## How it works
 
@@ -77,6 +86,8 @@ Run `cargo test --locked --manifest-path Core/Cargo.toml` on a Rust host for aud
 ```sh
 sh Tools/build-mac.sh App/RouteTracker.swift tests/WalkReplay.swift -o .build/replay
 .build/replay
+sh Tools/build-mac.sh App/RouteTracker.swift tests/SimulationReplay.swift -o .build/simReplay
+.build/simReplay
 sh render.sh
 python3 tests/sound.py
 open AirCompass.wav
