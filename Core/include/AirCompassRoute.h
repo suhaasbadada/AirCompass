@@ -14,20 +14,28 @@ typedef struct {
 #define AIRCOMPASS_ROUTE_TRACKING 1u
 #define AIRCOMPASS_ROUTE_OFF_ROUTE 2u
 #define AIRCOMPASS_ROUTE_ARRIVED 3u
+#define AIRCOMPASS_ROUTE_WRONG_WAY 4u
+#define AIRCOMPASS_ROUTE_AMBIGUOUS 5u
 
 #define AIRCOMPASS_SIDE_LEFT 0u
 #define AIRCOMPASS_SIDE_RIGHT 1u
 #define AIRCOMPASS_SIDE_NONE 2u
+#define AIRCOMPASS_SIDE_U_TURN 3u
 
-#define AIRCOMPASS_EVENT_NONE 0u
-#define AIRCOMPASS_EVENT_AHEAD 1u
-#define AIRCOMPASS_EVENT_NOW 2u
+#define AIRCOMPASS_CUE_NONE 0u
+#define AIRCOMPASS_CUE_LEFT_AHEAD 1u
+#define AIRCOMPASS_CUE_LEFT_NOW 2u
+#define AIRCOMPASS_CUE_RIGHT_AHEAD 3u
+#define AIRCOMPASS_CUE_RIGHT_NOW 4u
+#define AIRCOMPASS_CUE_U_TURN 5u
+#define AIRCOMPASS_CUE_WRONG_WAY 6u
+#define AIRCOMPASS_CUE_ARRIVAL 7u
 
 typedef struct {
     uint32_t status;
     uint32_t side;          // next turn, or NONE on the final stretch
     double distance_meters; // along route to that turn or the end
-    uint32_t event;         // one-shot; only play a cue for AHEAD or NOW
+    uint32_t sound;         // one-shot AIRCOMPASS_CUE_* or NONE
 } AirCompassProgress;
 
 // Copies the walking polyline in travel order. Provide count initialized,
@@ -38,10 +46,11 @@ AirCompassRoute *aircompass_route_create(const AirCompassPoint *points, uint32_t
 
 // Submit fresh fixes in order. Accuracy outside 0..10 m or invalid coordinates
 // yield UNCERTAIN. Only TRACKING carries a side/distance/event; otherwise
-// these are NONE/0/NONE. ARRIVED is terminal. NULL returns UNCERTAIN.
+// these are NONE/0. Pass elapsed seconds since the previous fix, or zero
+// for the first fix or after a pause. ARRIVED is terminal. NULL returns UNCERTAIN.
 // Use a live handle exclusively; serialize updates and free.
 AirCompassProgress aircompass_route_update(AirCompassRoute *route, AirCompassPoint point,
-                                          double horizontal_accuracy_meters);
+                                          double horizontal_accuracy_meters, double elapsed_seconds);
 
 // Free each created handle exactly once. NULL is a no-op.
 void aircompass_route_free(AirCompassRoute *route);

@@ -10,9 +10,9 @@ for channel in 0...1 {
     channels[channel].update(repeating: 0, count: Int(buffer.frameLength))
 }
 
-for (index, side) in [Side.left, .right, .left, .right].enumerated() {
+for (index, sound) in [Cue.leftAhead, .rightAhead, .leftNow, .rightNow].enumerated() {
     let offset = Int((0.5 + Double(index) * 2) * rate)
-    let cue = try Cue.buffer(side, now: index >= 2)
+    let cue = try sound.buffer()
     for channel in 0...1 {
         channels[channel].advanced(by: offset).update(
             from: cue.floatChannelData![channel], count: Int(cue.frameLength)

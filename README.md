@@ -19,6 +19,14 @@ Put on stereo headphones at a comfortable volume. The clip plays four instructio
 
 The sound check uses **stereo panning**, not head tracking. The pitch reinforces direction, and the pulse count tells you when to turn. The interface pairs each color with an arrow and words.
 
+The iPhone **Sound check** also previews three signals played in both ears. Straight walking stays quiet.
+
+| Sound | On screen | Meaning |
+| --- | --- | --- |
+| High–low–high | U-turn arrow · U-turn ahead | The planned path bends back. Check the map for the turn. |
+| Three low notes | Warning triangle · Walking back | You appear to be retracing the route. Check your position before changing direction. |
+| Three rising notes | Checkered flag · Arrived | Two recent, accurate fixes place you near the route endpoint. |
+
 ## Try it in a browser
 
 [Download the project ZIP](https://github.com/suhaasbadada/AirCompass/archive/refs/heads/main.zip), unzip it and open `index.html`. No server, account, microphone or location permission required. The page synthesizes each cue locally with the Web Audio API.
@@ -48,7 +56,7 @@ Xcode builds the matching Rust library automatically. Regenerate the project aft
 
 ### Test a walk
 
-1. Start stationary with **AirPods 5**. Confirm the selected stereo output and try all four buttons in **Sound check**, first in quiet and then over a podcast. Bluetooth output profiles can also represent speakers.
+1. Start stationary with **AirPods 5**. Confirm the selected stereo output and try all seven buttons in **Sound check**, first in quiet and then over a podcast. Bluetooth output profiles can also represent speakers.
 2. In **Walk**, search for a nearby place, choose a result and allow **While Using the App** with **Precise Location**. Check the route, total distance and estimated time. A failed search, unavailable GPS or missing walking route should show a message rather than a substitute route.
 3. Tap **Start walk** on a familiar path. Keep the screen open. Look for distance to the next turn, location accuracy and headphone status. Compare the cues with the actual path. Don’t rely on the prototype to cross streets.
 4. Try **Pause → Resume**, switching tabs, locking the screen and disconnecting headphones. Leaving the walk pauses tracking; resume explicitly. Without stereo output, check that the app reports the problem rather than playing through the phone. **End walk** clears the route.
@@ -59,7 +67,9 @@ Location is requested after selecting a destination. Search, map display and wal
 
 - [`App/`](App) contains SwiftUI, MapKit search and directions, Core Location and AVFoundation playback. Swift filters stale and out-of-order fixes. It requests audio mixing and checks the route before each cue.
 - [`Core/`](Core) is a dependency-free Rust library. It projects fixes onto the walking polyline, estimates turns from changes in heading and synthesizes 48 kHz stereo into Swift-owned buffers through a [bounded C interface](Core/include/AirCompassCore.h).
-- Each turn can trigger one **ahead** cue within 30 m and one **now** cue within 8 m. Uncertain or off-route positions suppress audio. Accuracy worse than 10 m pauses guidance. Two reliable fixes near the endpoint indicate arrival.
+- Left and right turns can trigger one **ahead** cue within 30 m and one **now** cue within 8 m. An unambiguous planned reversal (at least 150°) has its own single signal 10–25 m before the bend.
+- **Walking back** requires at least four distinct decreases in route progress spanning 18 m or more over 8–35 seconds. Only precise fixes (accuracy within 5 m) close to the route count. Pauses, unreliable fixes and gaps over five seconds break the sequence. Phone or head orientation is never used.
+- Off-route or ambiguous positions suppress cues. On crossings and out-and-back routes, GPS may not distinguish the legs. The app reports uncertainty rather than guessing a direction. Arrival plays once after two consecutive reliable fixes within 8 m of the end.
 
 This is experimental. Closely spaced turns, overlapping paths, curves and GPS drift can produce missed or incorrect cues. It doesn’t reroute automatically: end the walk and plan again. Actual timing and audio coexistence still need field testing.
 

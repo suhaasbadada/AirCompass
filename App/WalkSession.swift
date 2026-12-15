@@ -13,7 +13,8 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
     @Published private(set) var location: CLLocation?
     @Published private(set) var status = "Search for a destination to preview a walking route."
     @Published private(set) var guidance = ""
-    let cues = PassthroughSubject<(side: Side, now: Bool), Never>()
+    @Published private(set) var guidanceSymbol = "figure.walk"
+    let cues = PassthroughSubject<Cue, Never>()
 
     private let manager = CLLocationManager()
     private var tracker: RouteTracker?
@@ -96,10 +97,9 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        guard let listeningSince, let fix = locations.last,
-              fix.timestamp >= listeningSince, fix.isFresh() else { return }
+        guard let listeningSince, let fix = locations.last, fix.timestamp >= listeningSince else { return }
         if phase == .routing, let destination {
-            guard fix.horizontalAccuracy <= 30 else { return }
+            guard fix.isFresh(), fix.horizontalAccuracy <= 30 else { return }
             stopListening()
             location = fix
             calculateRoute(from: fix, to: destination)
@@ -113,6 +113,7 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
     func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
         guard listeningSince != nil else { return }
         if (error as? CLError)?.code == .locationUnknown {
+            tracker?.breakContinuity()
             guidance = ""
             status = "Waiting for GPS. Cues are silent."
         } else {
@@ -184,6 +185,7 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
     }
 
     private func stopListening() {
+        tracker?.breakContinuity()
         listeningSince = nil
         manager.stopUpdatingLocation()
         timeout?.cancel()
@@ -203,20 +205,35 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
         case AIRCOMPASS_ROUTE_ARRIVED:
             stopListening()
             phase = .arrived
+            guidance = Cue.arrival.name
+            guidanceSymbol = Cue.arrival.symbol
             status = "Near the end of the route. Check your destination."
+        case AIRCOMPASS_ROUTE_WRONG_WAY:
+            guidance = Cue.wrongWay.name
+            guidanceSymbol = Cue.wrongWay.symbol
+            status = "Moving back along the route. Check the map before changing direction."
+        case AIRCOMPASS_ROUTE_AMBIGUOUS:
+            status = "Route sections overlap here. Check the map. Cues are silent."
         case AIRCOMPASS_ROUTE_OFF_ROUTE:
             status = "Off route. Return to the line or end this walk to plan another. Cues are silent."
         case AIRCOMPASS_ROUTE_TRACKING:
             status = "Following the walking route."
             let meters = Int(progress.distance_meters.rounded())
-            guard let side = Side(rawValue: Int(progress.side)) else {
+            switch progress.side {
+            case AIRCOMPASS_SIDE_U_TURN:
+                guidance = "U-turn in \(meters) m"
+                guidanceSymbol = Cue.uTurn.symbol
+            case AIRCOMPASS_SIDE_LEFT, AIRCOMPASS_SIDE_RIGHT:
+                let left = progress.side == AIRCOMPASS_SIDE_LEFT
+                guidance = "\(left ? "Left" : "Right") in \(meters) m"
+                guidanceSymbol = left ? Cue.leftAhead.symbol : Cue.rightAhead.symbol
+            default:
+                guidanceSymbol = "figure.walk"
                 guidance = "\(meters) m to the end"
-                return
             }
-            guidance = "\(side.name) in \(meters) m"
-            if let cue = progress.cue { cues.send(cue) }
         default:
             status = "Position uncertain. Cues are silent until tracking improves."
         }
+        if let cue = progress.cue { cues.send(cue) }
     }
 }

@@ -5,6 +5,7 @@ import MapKit
 final class RouteTracker {
     private let handle: OpaquePointer
     private var lastFix = Date.distantPast
+    private var continuous = false
 
     init?(_ polyline: MKPolyline) {
         guard (2...16_384).contains(polyline.pointCount) else { return nil }
@@ -17,10 +18,18 @@ final class RouteTracker {
 
     deinit { aircompass_route_free(handle) }
 
+    func breakContinuity() { continuous = false }
+
     func update(_ fix: CLLocation, at now: Date = Date()) -> AirCompassProgress? {
-        guard fix.timestamp > lastFix, fix.isFresh(at: now) else { return nil }
+        guard fix.timestamp > lastFix else { return nil }
+        guard fix.isFresh(at: now) else {
+            breakContinuity()
+            return nil
+        }
+        let elapsed = continuous ? fix.timestamp.timeIntervalSince(lastFix) : 0
+        continuous = true
         lastFix = fix.timestamp
-        return aircompass_route_update(handle, AirCompassPoint(fix.coordinate), fix.horizontalAccuracy)
+        return aircompass_route_update(handle, AirCompassPoint(fix.coordinate), fix.horizontalAccuracy, elapsed)
     }
 }
 
@@ -38,9 +47,5 @@ extension CLLocation {
 }
 
 extension AirCompassProgress {
-    var cue: (side: Side, now: Bool)? {
-        guard status == AIRCOMPASS_ROUTE_TRACKING, let side = Side(rawValue: Int(side)),
-              event == AIRCOMPASS_EVENT_AHEAD || event == AIRCOMPASS_EVENT_NOW else { return nil }
-        return (side, event == AIRCOMPASS_EVENT_NOW)
-    }
+    var cue: Cue? { Cue(rawValue: sound) }
 }

@@ -25,7 +25,7 @@ struct WalkView: View {
         case .preview: "Route preview"
         case .walking: "Walking"
         case .paused: "Walk paused"
-        case .arrived: "You’ve arrived"
+        case .arrived: "Walk complete"
         }
     }
 
@@ -40,8 +40,8 @@ struct WalkView: View {
                     Text(destination.name ?? destination.placemark.title ?? "Destination")
                         .font(.headline).foregroundStyle(blue)
                 }
-                if session.phase == .walking && !session.guidance.isEmpty {
-                    Text(session.guidance).font(.title.bold())
+                if !session.guidance.isEmpty {
+                    Label(session.guidance, systemImage: session.guidanceSymbol).font(.title.bold())
                 }
                 HStack(alignment: .firstTextBaseline) {
                     if session.phase == .searching || session.phase == .routing {
@@ -54,7 +54,7 @@ struct WalkView: View {
                 if let route = session.route {
                     preview(route)
                 }
-                Text("Use stereo headphones. One pulse means ahead. Two mean turn now.")
+                Text("One pulse means ahead. Two mean turn now. Preview the three-note signals in Sound check.")
                     .font(.subheadline).foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -64,11 +64,13 @@ struct WalkView: View {
         .background(Color(red: 0.063, green: 0.094, blue: 0.176).ignoresSafeArea())
         .onAppear { audio.checkOutput() }
         .onReceive(session.cues) { cue in
-            if scenePhase == .active { audio.play(cue.side, now: cue.now) }
+            if scenePhase == .active { audio.play(cue) }
         }
         .onChange(of: session.phase) { previous, current in
             UIApplication.shared.isIdleTimerDisabled = current == .walking
-            if previous == .walking { audio.stop("Walking cues stopped.") }
+            if previous == .arrived || (previous == .walking && current != .arrived) {
+                audio.stop("Walking cues stopped.")
+            }
             if current == .walking || current == .preview { audio.checkOutput() }
             if current == .preview { query = "" }
         }
@@ -78,7 +80,7 @@ struct WalkView: View {
         }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
-            if session.phase == .walking { audio.stop("Walking cues paused.") }
+            if session.phase == .walking || session.phase == .arrived { audio.stop("Walking cues stopped.") }
             session.leaveScreen()
         }
     }

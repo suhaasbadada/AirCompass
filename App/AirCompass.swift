@@ -67,7 +67,7 @@ final class CuePlayer: ObservableObject {
         [.bluetoothA2DP, .bluetoothLE, .headphones].contains(output.portType)
     }
 
-    func play(_ side: Side, now: Bool) {
+    func play(_ cue: Cue) {
         generation += 1
         let request = generation
         player.stop()
@@ -85,7 +85,7 @@ final class CuePlayer: ObservableObject {
                 return
             }
             if !engine.isRunning { try engine.start() }
-            let buffer = try Cue.buffer(side, now: now)
+            let buffer = try cue.buffer()
             player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
                 Task { @MainActor in
                     guard let self, self.generation == request else { return }
@@ -102,45 +102,54 @@ final class CuePlayer: ObservableObject {
 
 struct SoundLab: View {
     @EnvironmentObject private var audio: CuePlayer
-    @State private var side = Side.left
-    @State private var now = false
+    @State private var selected = Cue.leftAhead
 
-    private func tint(_ side: Side) -> Color {
-        side == .left ? Color(red: 0.46, green: 0.79, blue: 1) : Color(red: 1, green: 0.67, blue: 0.46)
+    private func tint(_ cue: Cue) -> Color {
+        switch cue {
+        case .leftAhead, .leftNow: Color(red: 0.46, green: 0.79, blue: 1)
+        case .rightAhead, .rightNow: Color(red: 1, green: 0.67, blue: 0.46)
+        case .uTurn: .cyan
+        case .wrongWay: .yellow
+        case .arrival: .mint
+        }
+    }
+
+    private func preview(_ cue: Cue, _ description: String? = nil) -> some View {
+        Button {
+            selected = cue
+            audio.play(cue)
+        } label: {
+            VStack(spacing: 4) {
+                Label(cue.name, systemImage: cue.symbol).font(.headline)
+                if let description { Text(description).font(.subheadline) }
+            }
+            .padding(8).frame(maxWidth: .infinity, minHeight: 52)
+            .background(tint(cue), in: RoundedRectangle(cornerRadius: 16))
+            .foregroundStyle(.black)
+        }
     }
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 24) {
+            VStack(spacing: 14) {
                 Label("AirCompass", systemImage: "location.north.circle.fill")
                     .font(.title2.bold())
                 Text("Stereo sound check · No GPS").foregroundStyle(.secondary)
                 ZStack {
                     ForEach(1...3, id: \.self) { ring in
-                        Circle().stroke(tint(side).opacity(0.24)).padding(CGFloat(ring * 18))
+                        Circle().stroke(tint(selected).opacity(0.24)).padding(CGFloat(ring * 10))
                     }
-                    Image(systemName: side == .left ? "arrow.turn.up.left" : "arrow.turn.up.right")
-                        .font(.system(size: 68, weight: .bold)).foregroundStyle(tint(side))
-                }.frame(height: 238).accessibilityHidden(true)
-                Text("\(side.name) \(now ? "now" : "ahead")").font(.largeTitle.bold())
-                Text("One pulse means ahead. Two mean turn now.")
-                ForEach([false, true], id: \.self) { immediate in
-                    HStack(spacing: 12) {
-                        ForEach(Side.allCases, id: \.rawValue) { direction in
-                            Button {
-                                side = direction
-                                now = immediate
-                                audio.play(direction, now: immediate)
-                            } label: {
-                                Text("\(direction.name) \(immediate ? "now" : "ahead")")
-                                    .font(.headline).frame(maxWidth: .infinity, minHeight: 52)
-                                    .background(tint(direction), in: RoundedRectangle(cornerRadius: 16))
-                                    .foregroundStyle(.black)
-                            }
-                        }
-                    }
-                }
+                    Image(systemName: selected.symbol)
+                        .font(.system(size: 44, weight: .bold)).foregroundStyle(tint(selected))
+                }.frame(height: 140).accessibilityHidden(true)
+                Text(selected.name).font(.title.bold())
                 Text(audio.status).foregroundStyle(.secondary)
+                Text("One pulse means ahead. Two mean turn now.")
+                HStack { preview(.leftAhead); preview(.rightAhead) }
+                HStack { preview(.leftNow); preview(.rightNow) }
+                preview(.uTurn, "High–low–high · planned reversal")
+                preview(.wrongWay, "Three low notes · check your route")
+                preview(.arrival, "Three rising notes · near the end")
             }.multilineTextAlignment(.center).padding(24)
         }
         .background(Color(red: 0.063, green: 0.094, blue: 0.176).ignoresSafeArea())
