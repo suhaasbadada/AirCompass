@@ -40,9 +40,18 @@ struct CueRoute: Equatable {
 }
 
 struct CuePlayback {
+    enum Kind {
+        case standard, simulation, pocketArrival
+
+        static func walk(_ cue: Cue, simulation: Bool, pocketEnabled: Bool) -> Self {
+            if simulation { return .simulation }
+            return pocketEnabled && cue == .arrival ? .pocketArrival : .standard
+        }
+    }
+
     let id = UUID()
     let route: CueRoute
-    let simulation: Bool
+    let kind: Kind
 
     func canContinue(on current: CueRoute, engineRunning: Bool, playerRunning: Bool) -> Bool {
         engineRunning && playerRunning && route == current
@@ -51,7 +60,8 @@ struct CuePlayback {
     // Only consecutive simulation cues may share a queue. Never restart a
     // stopped node: its scheduled buffers can belong to a previous route.
     func canAppend(_ next: CuePlayback, engineRunning: Bool, playerRunning: Bool) -> Bool {
-        simulation && next.simulation && canContinue(on: next.route, engineRunning: engineRunning, playerRunning: playerRunning)
+        kind == .simulation && next.kind == .simulation &&
+            canContinue(on: next.route, engineRunning: engineRunning, playerRunning: playerRunning)
     }
 }
 
@@ -63,6 +73,8 @@ struct CuePlaybackState {
     private var blockedRoute: CueRoute?
     private var queueStart = DispatchTime.now()
 
+    var playingPocketArrival: Bool { current?.kind == .pocketArrival }
+
     mutating func mediaServices(available: Bool) {
         servicesAvailable = available
         stop()
@@ -71,6 +83,12 @@ struct CuePlaybackState {
     mutating func stop(blockedOn route: CueRoute? = nil) {
         current = nil
         blockedRoute = route
+    }
+
+    mutating func interrupt(at time: DispatchTime) -> Bool {
+        guard current == nil || time >= queueStart else { return false }
+        stop()
+        return true
     }
 
     // A rapid disconnect/reconnect or brief suppression can leave an identical

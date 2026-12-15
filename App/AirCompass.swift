@@ -6,6 +6,7 @@ import UIKit
 @main
 struct AirCompass: App {
     @AppStorage("appearance") private var appearance = Appearance.system
+    @AppStorage("pocketMode") private var pocketEnabled = false
     @StateObject private var audio = CuePlayer()
     @StateObject private var history: WalkHistory
     @StateObject private var walk: WalkSession
@@ -29,9 +30,10 @@ struct AirCompass: App {
             .environmentObject(history)
             .preferredColorScheme(appearance.scheme)
             .onReceive(walk.cues) { cue in
-                // Arrival stops location updates before publishing the last cue.
-                if phase == .active || walk.pocketMode || walk.phase == .arrived {
-                    audio.play(cue, enqueue: walk.simulation != nil)
+                // Arrival ends walk.pocketMode before publishing the last cue.
+                let kind = CuePlayback.Kind.walk(cue, simulation: walk.simulation != nil, pocketEnabled: pocketEnabled)
+                if phase == .active || walk.pocketMode || kind == .pocketArrival {
+                    audio.play(cue, kind: kind)
                 }
             }
             .onChange(of: phase) { _, state in
@@ -39,7 +41,7 @@ struct AirCompass: App {
                     history.flushPending()
                     audio.checkOutput()
                 } else {
-                    if !walk.pocketMode { audio.stop("Audio paused.") }
+                    if !walk.pocketMode && !audio.playingPocketArrival { audio.stop("Audio paused.") }
                     walk.leaveForeground(background: state == .background)
                 }
             }
@@ -47,12 +49,14 @@ struct AirCompass: App {
                 history.flushPending()
             }
             .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)
-                .receive(on: DispatchQueue.main)) { event in
-                let type = event.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
-                if type == AVAudioSession.InterruptionType.ended.rawValue {
-                    audio.checkOutput()
+                .map { event -> DispatchTime? in
+                    let type = event.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+                    return type == AVAudioSession.InterruptionType.ended.rawValue ? nil : .now()
+                }.receive(on: DispatchQueue.main)) { beganAt in
+                if let beganAt {
+                    audio.interrupted(at: beganAt)
                 } else {
-                    audio.interrupted()
+                    audio.checkOutput()
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)
@@ -102,6 +106,7 @@ final class CuePlayer: ObservableObject {
     @Published private(set) var playingSoundprint: UUID?
     private let session = AVAudioSession.sharedInstance()
     private var playback = CuePlaybackState()
+    var playingPocketArrival: Bool { playback.playingPocketArrival }
     private var sessionActive = false
     private var graph: Graph?
 
@@ -174,11 +179,13 @@ final class CuePlayer: ObservableObject {
         checkOutput()
     }
 
-    func interrupted() {
+    func interrupted(at time: DispatchTime) {
+        guard playback.interrupt(at: time) else { return }
         // iOS has deactivated the session. An end event isn't guaranteed;
         // only a fresh cue may attempt activation, including during a call.
         sessionActive = false
-        stop("Audio interrupted. Check your headphones. The next cue will try again.")
+        tearDownGraph()
+        status = "Audio interrupted. Check your headphones. The next cue will try again."
         if playback.servicesAvailable && output.route.headphoneID == nil { checkOutput() }
     }
 
@@ -190,8 +197,8 @@ final class CuePlayer: ObservableObject {
         checkOutput()
     }
 
-    func play(_ cue: Cue, enqueue: Bool = false) {
-        play(enqueue: enqueue, cue: cue) { try cue.buffer() }
+    func play(_ cue: Cue, kind: CuePlayback.Kind = .standard) {
+        play(kind: kind, cue: cue) { try cue.buffer() }
     }
 
     func playSoundprint(_ record: WalkRecord) {
@@ -199,13 +206,13 @@ final class CuePlayer: ObservableObject {
     }
 
     func playExcerpt(_ events: [WalkEvent], id: UUID) {
-        play(enqueue: false, soundprint: id) { try SoundprintAudio.buffer(events) }
+        play(kind: .standard, soundprint: id) { try SoundprintAudio.buffer(events) }
     }
 
-    private func prepare(simulation: Bool, replay: Bool) throws -> (request: CuePlayback, name: String) {
+    private func prepare(kind: CuePlayback.Kind, replay: Bool) throws -> (request: CuePlayback, name: String) {
         if let graph {
             let current = output
-            let next = CuePlayback(route: current.route, simulation: simulation)
+            let next = CuePlayback(route: current.route, kind: kind)
             if let tail = playback.current,
                tail.canAppend(next, engineRunning: graph.engine.isRunning, playerRunning: graph.player.isPlaying) {
                 return (next, current.name)
@@ -220,10 +227,10 @@ final class CuePlayer: ObservableObject {
         try session.setActive(true)
         sessionActive = true
         let current = output
-        return (CuePlayback(route: current.route, simulation: simulation), current.name)
+        return (CuePlayback(route: current.route, kind: kind), current.name)
     }
 
-    private func play(enqueue: Bool, cue: Cue? = nil, soundprint: UUID? = nil,
+    private func play(kind: CuePlayback.Kind, cue: Cue? = nil, soundprint: UUID? = nil,
                       render: () throws -> AVAudioPCMBuffer) {
         guard playback.servicesAvailable else {
             blocked(restarting, cue: cue)
@@ -231,7 +238,7 @@ final class CuePlayer: ObservableObject {
         }
         do {
             let buffer = try render()
-            let (request, name) = try prepare(simulation: enqueue, replay: cue == nil)
+            let (request, name) = try prepare(kind: kind, replay: cue == nil)
             let mode = request.route.output(replay: cue == nil)
             switch mode {
             case .unavailable(let message):
