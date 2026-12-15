@@ -492,7 +492,11 @@ impl AirCompassRoute {
                 self.last_reversal = Some(turn.along);
             }
         }
-        if let Some(turn) = self.turns.front_mut() {
+        // Keep the corner queued through the drift window, but don't display
+        // a stale arrow (even if the next fix drifts back before the corner).
+        if let Some(turn) = self.turns.front_mut()
+            && (turn.reversal() || self.along <= turn.along)
+        {
             return turn.guidance(along, self.along, offset, accuracy);
         }
         AirCompassProgress {

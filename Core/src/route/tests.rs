@@ -141,6 +141,23 @@ fn drift_and_reentry_do_not_replay_or_reverse_cues() {
 }
 
 #[test]
+fn past_corner_drift_does_not_display_a_completed_turn() {
+    let mut route = walk();
+    route.update(p(30., 0.), 3., 1.);
+    assert_eq!(route.update(p(55., 0.), 3., 1.).sound, LEFT_NOW);
+    for fix in [p(60., 3.), p(59., 0.), p(60., 5.)] {
+        let progress = route.update(fix, 3., 1.);
+        assert_eq!(
+            (progress.status, progress.side, progress.sound),
+            (TRACKING, NO_SIDE, NONE)
+        );
+        assert!((94.0..=102.0).contains(&progress.distance_meters));
+    }
+    let next = route.update(p(60., 27.), 3., 1.);
+    assert_eq!((next.side, next.sound), (RIGHT, RIGHT_AHEAD));
+}
+
+#[test]
 fn shortcut_confirms_forward_rejoin_before_skipping_turns() {
     let mut route = walk();
     route.update(p(20., 0.), 4., 1.);
