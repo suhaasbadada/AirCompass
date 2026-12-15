@@ -126,6 +126,9 @@ struct WalkView: View {
                 } else if let route = session.route, !session.replanning {
                     preview(route)
                 }
+                if let walk = session.simulation, walk.state == .arrived {
+                    cueReview(walk)
+                }
                 if session.phase == .walking || session.phase == .paused {
                     Button(action: session.replan) {
                         Label("Find a new route from here", systemImage: "arrow.triangle.turn.up.right.diamond")
@@ -411,10 +414,18 @@ struct WalkView: View {
 
     private func simulationControls(_ walk: WalkSimulation) -> some View {
         VStack(spacing: 12) {
-            ProgressView(value: walk.distance, total: walk.length) {
-                Text("\(units.format(walk.distance)) of \(units.format(walk.length)) · \(walk.isBacktracking ? "Walking back" : "Simulated")")
-                    .font(.subheadline.monospacedDigit())
-            }.tint(orange)
+            if walk.state == .arrived {
+                Label("Rehearsal complete", systemImage: "checkmark.circle.fill").font(.headline)
+            } else {
+                ProgressView(value: walk.distance, total: walk.length) {
+                    Text("\(units.format(walk.distance)) of \(units.format(walk.length)) · \(walk.isBacktracking ? "Walking back" : "Simulated")")
+                        .font(.subheadline.monospacedDigit())
+                }.tint(orange)
+                if let cue = walk.recentCues.last {
+                    Label("Last cue: \(cue.name)", systemImage: cue.symbol)
+                        .font(.subheadline.weight(.medium))
+                }
+            }
             if walk.state == .playing || walk.state == .paused {
                 Picker("Speed", selection: Binding(get: { walk.speed }, set: { session.setSpeed($0) })) {
                     ForEach([1, 2, 5, 10], id: \.self) { speed in Text("\(speed)×").tag(speed) }
@@ -440,6 +451,25 @@ struct WalkView: View {
             Button(session.practicing ? "Back to Walk" : "End simulation", action: session.endSimulation)
                 .frame(minHeight: 44)
         }.buttonStyle(.plain)
+    }
+
+    private func cueReview(_ walk: WalkSimulation) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Review recent cues").font(.headline).accessibilityAddTraits(.isHeader)
+            Text("Tap to hear any of the last five signals from this rehearsal.")
+                .font(.subheadline).foregroundStyle(.secondary)
+            ForEach(Array(walk.recentCues.enumerated()), id: \.offset) { index, cue in
+                Button { audio.play(cue) } label: {
+                    HStack {
+                        Label(cue.name, systemImage: cue.symbol)
+                        Spacer()
+                        Image(systemName: "play.circle").accessibilityHidden(true)
+                    }.frame(minHeight: 44)
+                }.accessibilityLabel("Play \(cue.name)")
+                if index + 1 < walk.recentCues.count { Divider() }
+            }
+        }
+        .padding(16).background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 18))
     }
 
     private func practicePath(_ walk: WalkSimulation) -> some View {
