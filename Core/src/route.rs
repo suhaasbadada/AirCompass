@@ -408,11 +408,21 @@ impl AirCompassRoute {
     }
 
     fn update(&mut self, point: AirCompassPoint, accuracy: f64, dt: f64) -> AirCompassProgress {
+        self.update_with_prior(point, accuracy, dt, None)
+    }
+
+    fn update_with_prior(
+        &mut self,
+        point: AirCompassPoint,
+        accuracy: f64,
+        dt: f64,
+        prior: Option<(AirCompassPoint, f64)>,
+    ) -> AirCompassProgress {
         if self.arrived {
             return AirCompassProgress::silent(ARRIVED);
         }
         let continuous = dt > 0.0 && dt <= 5.0;
-        let was_near = std::mem::take(&mut self.near_end) && continuous;
+        let mut was_near = std::mem::take(&mut self.near_end) && continuous;
         let pending = self.pending_jump.take().filter(|_| continuous);
         let far = std::mem::take(&mut self.far_fixes);
         let previous = self.motion.take().filter(|_| continuous);
@@ -450,6 +460,18 @@ impl AirCompassRoute {
         let near_end = end.along - along <= ARRIVAL_METERS
             && fix.distance(end.point) <= ARRIVAL_METERS
             && accuracy <= 8.0;
+        // Only the newest fix can advance the walk or emit a cue. A batched
+        // predecessor can corroborate arrival, never consume a turn.
+        if near_end && let Some((point, accuracy)) = prior {
+            was_near = point.project(self.origin).is_some_and(|p| {
+                let (s, offset) = self.locate(p);
+                (0.0..=8.0).contains(&accuracy)
+                    && end.along - s <= ARRIVAL_METERS
+                    && p.distance(end.point) <= ARRIVAL_METERS
+                    && s <= self.along + 50.0
+                    && !self.ambiguous(p, s, offset, accuracy)
+            });
+        }
         // Even a small jump onto the outgoing leg would permanently suppress
         // a pending now cue. Require both fixes to cross the same corner.
         if self.turns.iter().take_while(|t| t.along < along).any(|t| {
@@ -584,6 +606,26 @@ pub unsafe extern "C" fn aircompass_route_update(
     // SAFETY: The caller grants exclusive access for this call.
     match unsafe { route.as_mut() } {
         Some(route) => route.update(point, horizontal_accuracy_meters, elapsed_seconds),
+        None => AirCompassProgress::silent(UNCERTAIN),
+    }
+}
+
+/// # Safety
+/// Same exclusive handle rules as aircompass_route_update.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aircompass_route_update_batch(
+    route: *mut AirCompassRoute,
+    point: AirCompassPoint,
+    accuracy: f64,
+    elapsed: f64,
+    prior: AirCompassPoint,
+    prior_accuracy: f64,
+) -> AirCompassProgress {
+    // SAFETY: The caller grants exclusive access for this call.
+    match unsafe { route.as_mut() } {
+        Some(route) => {
+            route.update_with_prior(point, accuracy, elapsed, Some((prior, prior_accuracy)))
+        }
         None => AirCompassProgress::silent(UNCERTAIN),
     }
 }

@@ -291,6 +291,25 @@ struct QuietStartTests {
         precondition(signals == [.arrival])
         automatic.end()
 
+        signals.removeAll()
+        automatic.select(destination)
+        automatic.preview([option([start, point(40, 0)], seconds: 30)])
+        automatic.start()
+        automatic.leaveForeground(background: true)
+        feed(10, 0)
+        instant.addTimeInterval(7)
+        automatic.locationManager(manager, didUpdateLocations: [fix(36, 0), fix(36, 0)])
+        precondition(automatic.phase == .walking && signals.isEmpty)
+        instant.addTimeInterval(7)
+        automatic.locationManager(manager, didUpdateLocations: [fix(36, 0, age: 2), fix(39, 0, age: 1),
+                                                                 fix(25, 0)])
+        precondition(automatic.phase == .walking && signals.isEmpty, "Old batch entries caused arrival")
+        instant.addTimeInterval(7)
+        automatic.locationManager(manager, didUpdateLocations: [fix(39, 0), fix(36, 0, age: 1)])
+        precondition(automatic.phase == .arrived && signals == [.arrival] && !manager.listening,
+                     "Two fresh endpoint fixes in one callback must confirm arrival")
+        automatic.end()
+
         // The fastest candidate matches the new fix but ends at the wrong
         // place. Another matches the request position only, before we moved.
         let wrong = option([point(30, 40), point(30, 59)], seconds: 15)

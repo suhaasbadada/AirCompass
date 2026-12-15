@@ -321,7 +321,9 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
             calculateRoute(from: Self.startItem(fix), to: destination)
         } else if phase == .walking, let tracker {
             let before = tracker.progressMeters
-            guard let progress = tracker.update(fix, at: time, shortcut: takingShortcut) else { return }
+            let prior = locations.lazy.filter { $0.timestamp >= listeningSince && $0.timestamp < fix.timestamp }
+                .max(by: { $0.timestamp < $1.timestamp })
+            guard let progress = tracker.update(fix, at: time, shortcut: takingShortcut, prior: prior) else { return }
             location = fix
             armTimeout()
             if takingShortcut {
