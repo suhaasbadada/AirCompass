@@ -44,6 +44,7 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
     private let preferences: UserDefaults
     private let makeManager: () -> CLLocationManager
     private let now: () -> Date
+    private let waitUntil: @MainActor (ContinuousClock.Instant) async throws -> Void
     typealias Directions = @MainActor (MKMapItem, MKMapItem) async throws -> [WalkingRoute]
     private let directions: Directions
     private(set) var rerouteTask: Task<Void, Never>?
@@ -56,14 +57,22 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
     // of playback speed and time spent paused or off screen.
     private var clock: TimeInterval { simulation?.elapsed ?? ProcessInfo.processInfo.systemUptime }
 
-    init(history: WalkHistory, preferences: UserDefaults = .standard,
-         makeManager: @escaping () -> CLLocationManager = { CLLocationManager() },
-         now: @escaping () -> Date = Date.init,
-         directions: @escaping Directions = WalkingRoute.directions) {
+    convenience init(history: WalkHistory, preferences: UserDefaults = .standard,
+                     makeManager: @escaping () -> CLLocationManager = { CLLocationManager() },
+                     now: @escaping () -> Date = Date.init,
+                     directions: @escaping Directions = WalkingRoute.directions) {
+        self.init(history: history, preferences: preferences, makeManager: makeManager, now: now,
+                  waitUntil: { try await Task.sleep(until: $0, clock: .continuous) }, directions: directions)
+    }
+
+    init(history: WalkHistory, preferences: UserDefaults, makeManager: @escaping () -> CLLocationManager,
+         now: @escaping () -> Date, waitUntil: @escaping @MainActor (ContinuousClock.Instant) async throws -> Void,
+         directions: @escaping Directions) {
         self.history = history
         self.preferences = preferences
         self.makeManager = makeManager
         self.now = now
+        self.waitUntil = waitUntil
         self.directions = directions
         super.init()
     }
@@ -245,9 +254,12 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
 
     private func armTimeout() {
         timeout?.cancel()
-        let seconds = phase == .routing ? 25 : 5
-        timeout = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
+        let age = location.map { now().timeIntervalSince($0.timestamp) } ?? 0
+        let seconds = phase == .routing ? 25 : max(0, CLLocation.freshnessWindow - age)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(seconds))
+        timeout = Task { [weak self, waitUntil] in
+            guard !Task.isCancelled else { return }
+            do { try await waitUntil(deadline) } catch { return }
             guard let self, !Task.isCancelled else { return }
             if phase == .routing {
                 fail("Couldn’t get an accurate starting point. Move into open sky and try again.")
@@ -278,20 +290,21 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        guard let listeningSince, let fix = locations.last, fix.timestamp >= listeningSince else { return }
+        guard let listeningSince else { return }
+        let time = now()
+        // A callback can beat the watchdog when Pocket mode wakes up. Expire
+        // the old match even if this batch contains only duplicate fixes.
+        if phase == .walking, let location, !location.isFresh(at: time) { loseFix() }
+        guard let fix = locations.lazy.filter({ $0.timestamp >= listeningSince && $0.isFresh(at: time) })
+            .max(by: { $0.timestamp < $1.timestamp }) else { return }
         if phase == .routing, let destination {
-            guard fix.isFresh(at: now()), fix.horizontalAccuracy <= 30 else { return }
+            guard fix.horizontalAccuracy <= 30 else { return }
             stopListening()
             location = fix
             calculateRoute(from: Self.startItem(fix), to: destination)
         } else if phase == .walking, let tracker {
-            if let location, fix.timestamp <= location.timestamp { return }
-            guard fix.isFresh(at: now()) else {
-                if location?.isFresh(at: now()) != true { loseFix() }
-                return
-            }
             let before = tracker.progressMeters
-            guard let progress = tracker.update(fix, at: now(), shortcut: takingShortcut) else { return }
+            guard let progress = tracker.update(fix, at: time, shortcut: takingShortcut) else { return }
             location = fix
             armTimeout()
             if takingShortcut {
@@ -335,13 +348,43 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
     private func calculateRoute(from start: MKMapItem, to destination: MKMapItem) {
         phase = .routing
         status = "Finding a walking route…"
-        request = Task { [weak self, directions] in
-            do {
-                let walks = try await directions(start, destination)
-                guard let self, !Task.isCancelled else { return }
-                preview(walks)
-            } catch {
-                if !Task.isCancelled { self?.fail("Walking directions failed. \(error.localizedDescription)") }
+        request = requestDirections(from: start, to: destination) { session, result in
+            session.request = nil
+            switch result {
+            case .success(let walks): session.preview(walks)
+            case .failure(let error): session.fail("Walking directions failed. \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private typealias DirectionsResult = Result<[WalkingRoute], Error>
+
+    // Race the lookup against a deadline without joining a provider that
+    // ignores cancellation. Only the owning task can change session state.
+    private func requestDirections(from start: MKMapItem, to destination: MKMapItem,
+                                   complete: @escaping (WalkSession, DirectionsResult) -> Void) -> Task<Void, Never> {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(25))
+        return Task { [weak self, directions, waitUntil] in
+            guard !Task.isCancelled else { return }
+            let (results, sender) = AsyncStream<DirectionsResult>.makeStream()
+            let lookup = Task {
+                guard !Task.isCancelled else { return }
+                do { sender.yield(.success(try await directions(start, destination))) }
+                catch { sender.yield(.failure(error)) }
+            }
+            let timer = Task {
+                do { try await waitUntil(deadline) } catch { return }
+                sender.yield(.failure(URLError(.timedOut)))
+            }
+            defer {
+                sender.finish()
+                lookup.cancel()
+                timer.cancel()
+            }
+            for await result in results {
+                guard !Task.isCancelled, let self else { return }
+                complete(self, ContinuousClock.now < deadline ? result : .failure(URLError(.timedOut)))
+                return
             }
         }
     }
@@ -367,30 +410,34 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
         }
         guard let since = offRouteSince, fix.timestamp.timeIntervalSince(since) >= 3 else { return }
         status = "Finding a new route…"
-        let start = Self.startItem(fix)
-        rerouteTask = Task { [weak self, directions] in
-            guard !Task.isCancelled else { return }
-            let routes = try? await directions(start, destination)
-            guard let self, !Task.isCancelled, phase == .walking else { return }
-            rerouteTask = nil
-            retryAfter = now().addingTimeInterval(20)
-            // Validate against the latest fix, not the one sent before the
-            // network round trip. Never interrupt a walk with a preview.
-            if let latest = location, latest.isFresh(at: now()) {
-                for candidate in WalkingRoute.choices(routes ?? []) {
-                    guard let match = candidate.tracker.update(latest, at: now()),
-                          match.status == AIRCOMPASS_ROUTE_TRACKING else { continue }
-                    progressOffset += tracker?.progressMeters ?? 0
-                    choices = [candidate]
-                    route = candidate
-                    offRouteSince = nil
-                    apply(match)
-                    status = "Route updated."
-                    return
-                }
-            }
-            status = "No reliable new route yet. Retrying automatically."
+        rerouteTask = requestDirections(from: Self.startItem(fix), to: destination) { session, result in
+            session.finishReroute((try? result.get()) ?? [])
         }
+    }
+
+    private func finishReroute(_ routes: [WalkingRoute]) {
+        rerouteTask = nil
+        guard phase == .walking, let original = route else { return }
+        let time = now()
+        guard let latest = location, latest.isFresh(at: time) else { loseFix(); return }
+        retryAfter = time.addingTimeInterval(20)
+        // A match at the walker alone can lead to a different destination.
+        // Allow some variation in where Maps snaps the final walking segment.
+        let end = original.polyline.points()[original.polyline.pointCount - 1]
+        for candidate in WalkingRoute.choices(routes) {
+            let path = candidate.polyline
+            guard path.points()[path.pointCount - 1].distance(to: end) <= 30,
+                  let match = candidate.tracker.update(latest, at: time),
+                  match.status == AIRCOMPASS_ROUTE_TRACKING else { continue }
+            progressOffset += original.tracker.progressMeters
+            choices = [candidate]
+            route = candidate
+            offRouteSince = nil
+            apply(match)
+            status = "Route updated."
+            return
+        }
+        status = "No reliable new route yet. Retrying automatically."
     }
 
     func preview(_ routes: [WalkingRoute]) {
