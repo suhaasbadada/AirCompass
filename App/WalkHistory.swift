@@ -143,9 +143,10 @@ final class WalkHistory: ObservableObject {
 
     func flushPending() {
         guard canAccessArchive(), !pending.isEmpty else { return }
-        let queued = pending
-        pending.removeAll()
-        for record in queued { add(record) }
+        let saved = update { [pending] walks in
+            for record in pending { Self.insert(record, into: &walks) }
+        }
+        if saved { pending.removeAll() }
     }
 
     func add(_ record: WalkRecord) {
@@ -154,30 +155,39 @@ final class WalkHistory: ObservableObject {
             pending.append(record)
             return
         }
-        update { walks in
-            guard !walks.contains(where: { $0.id == record.id }) else { return }
-            walks.insert(record, at: 0)
-            walks.sort { $0.startedAt > $1.startedAt }
-            var remaining = record.isSimulation ? Self.simulationLimit : Self.walkLimit
-            walks.removeAll { walk in
-                guard walk.isSimulation == record.isSimulation else { return false }
-                remaining -= 1
-                return remaining < 0
-            }
+        let saved = update { Self.insert(record, into: &$0) }
+        if saved { pending.removeAll { $0.id == record.id } }
+    }
+
+    private static func insert(_ record: WalkRecord, into walks: inout [WalkRecord]) {
+        guard !walks.contains(where: { $0.id == record.id }) else { return }
+        walks.insert(record, at: 0)
+        walks.sort { $0.startedAt > $1.startedAt }
+        var remaining = record.isSimulation ? Self.simulationLimit : Self.walkLimit
+        walks.removeAll { walk in
+            guard walk.isSimulation == record.isSimulation else { return false }
+            remaining -= 1
+            return remaining < 0
         }
     }
 
     func delete(_ id: UUID) {
-        update { $0.removeAll { $0.id == id } }
+        remove { $0.id == id }
     }
 
     func clear(simulated: Bool) {
-        update { $0.removeAll { $0.isSimulation == simulated } }
+        remove { $0.isSimulation == simulated }
+    }
+
+    private func remove(where matches: @escaping (WalkRecord) -> Bool) {
+        let saved = update { $0.removeAll(where: matches) }
+        if saved { pending.removeAll(where: matches) }
     }
 
     // Re-read before every change. A locked, damaged or newer archive must
     // never be mistaken for an empty history, even on the first save.
-    private func update(_ change: ((inout [WalkRecord]) -> Void)? = nil) {
+    @discardableResult
+    private func update(_ change: ((inout [WalkRecord]) -> Void)? = nil) -> Bool {
         do {
             var walks = try load()
             if let change {
@@ -186,11 +196,13 @@ final class WalkHistory: ObservableObject {
             }
             records = walks
             error = nil
+            return true
         } catch ArchiveError.unsupportedVersion {
             error = "This walk history needs a different app version. No changes were saved."
         } catch {
             self.error = "Walk history is unavailable. No changes were saved."
         }
+        return false
     }
 
     private func load() throws -> [WalkRecord] {
