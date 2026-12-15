@@ -19,6 +19,75 @@ fn silent(progress: AirCompassProgress, status: u32) {
 }
 
 #[test]
+fn forecast_matches_first_live_turn_including_short_approaches() {
+    for (north, end, sound, start) in [
+        (80., p(-50., 80.), LEFT_AHEAD, 50.),
+        (18., p(50., 18.), RIGHT_AHEAD, 0.),
+        (8., p(-50., 8.), LEFT_NOW, 0.),
+        (8., p(50., 8.), RIGHT_NOW, 0.),
+        (60., p(25., 0.), U_TURN, 35.),
+        (20., p(9., 0.), U_TURN, 0.),
+    ] {
+        let mut route = AirCompassRoute::new(&[p(0., 0.), p(0., north), end]).unwrap();
+        let forecast = unsafe { aircompass_route_forecast(&route) };
+        assert_eq!(forecast.sound, sound);
+        assert!((forecast.first_cue_meters - start).abs() < 0.01);
+        let (at, live) = (0..=north as u32)
+            .map(|y| (y as f64, route.update(p(0., y as f64), 4., 1.).sound))
+            .find(|&(_, cue)| cue != NONE)
+            .unwrap();
+        assert_eq!(live, forecast.sound);
+        assert!((at - forecast.first_cue_meters).abs() <= 1.01);
+    }
+}
+
+#[test]
+fn forecast_withholds_ambiguous_and_too_late_reversals() {
+    for (north, end, at) in [
+        (60., p(0., 0.), 35.), // retraced leg
+        (60., p(4., 0.), 35.), // near overlap
+        (9., p(4., 0.), 0.),   // inside the reversal cutoff
+    ] {
+        let mut route = AirCompassRoute::new(&[p(0., 0.), p(0., north), end]).unwrap();
+        let forecast = unsafe { aircompass_route_forecast(&route) };
+        assert!(forecast.length_meters > north);
+        assert_eq!((forecast.sound, forecast.first_cue_meters), (NONE, 0.));
+        silent(route.update(p(0., at), 3., 1.), AMBIGUOUS);
+        assert_eq!(unsafe { aircompass_route_progress_meters(&route) }, 0.);
+    }
+}
+
+#[test]
+fn ffi_progress_keeps_furthest_match_through_arrival() {
+    let points = [p(0., 0.), p(0., 40.), p(0., 120.)];
+    unsafe {
+        let route = aircompass_route_create(points.as_ptr(), points.len() as u32);
+        assert!(!route.is_null());
+        let plan = aircompass_route_forecast(route);
+        assert_eq!(plan.sound, ARRIVAL);
+        assert!((plan.length_meters - 120.).abs() < 0.01);
+        assert!((plan.first_cue_meters - 112.).abs() < 0.01);
+        assert_eq!(aircompass_route_progress_meters(route), 0.);
+        for (y, matched) in [
+            (30., 30.),
+            (26., 30.),  // drift
+            (120., 30.), // isolated jump
+            (70., 70.),
+            (111., 111.),
+            (113., 113.), // first reliable fix in the arrival zone
+        ] {
+            assert_eq!(aircompass_route_update(route, p(0., y), 4., 1.).sound, NONE);
+            assert!((aircompass_route_progress_meters(route) - matched).abs() < 0.01);
+        }
+        let arrival = aircompass_route_update(route, p(0., 114.), 4., 1.);
+        assert_eq!((arrival.status, arrival.sound), (ARRIVED, plan.sound));
+        silent(aircompass_route_update(route, points[2], 4., 1.), ARRIVED);
+        assert!((aircompass_route_progress_meters(route) - 114.).abs() < 0.01);
+        aircompass_route_free(route);
+    }
+}
+
+#[test]
 fn noisy_dense_vertices_yield_one_left_then_one_right() {
     let mut path = Vec::new();
     for i in 0..=160 {
@@ -65,6 +134,10 @@ fn drift_and_reentry_do_not_replay_or_reverse_cues() {
     let next = route.update(p(60., 28.), 4., 1.);
     assert_eq!((next.side, next.sound), (RIGHT, RIGHT_AHEAD));
     assert!((next.distance_meters - 22.).abs() < 0.01);
+    let plan = unsafe { aircompass_route_forecast(&route) };
+    assert_eq!(plan.sound, LEFT_AHEAD);
+    assert!((plan.first_cue_meters - 30.).abs() < 0.01);
+    assert!((unsafe { aircompass_route_progress_meters(&route) } - 88.).abs() < 0.01);
 }
 
 #[test]
@@ -229,6 +302,10 @@ fn ffi_bounds_copy_and_date_line() {
     }; 2];
     unsafe {
         assert!(aircompass_route_create(ptr::null(), 2).is_null());
+        assert_eq!(aircompass_route_progress_meters(ptr::null()), 0.);
+        let empty = aircompass_route_forecast(ptr::null());
+        assert_eq!(empty.length_meters, 0.);
+        assert_eq!((empty.first_cue_meters, empty.sound), (0., NONE));
         for count in [0, 1, 2, 16_385, u32::MAX] {
             assert!(aircompass_route_create(points.as_ptr(), count).is_null());
         }

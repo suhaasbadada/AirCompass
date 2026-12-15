@@ -18,6 +18,9 @@ final class RouteTracker {
 
     deinit { aircompass_route_free(handle) }
 
+    var progressMeters: Double { aircompass_route_progress_meters(handle) }
+    var forecast: AirCompassForecast { aircompass_route_forecast(handle) }
+
     func breakContinuity() { continuous = false }
 
     func update(_ fix: CLLocation, at now: Date = Date()) -> AirCompassProgress? {
@@ -58,7 +61,7 @@ final class WalkSimulation {
     private let path: [(point: MKMapPoint, along: Double)]
     private var tracker: RouteTracker
     private var segment = 1
-    private var elapsed = 0.0
+    private(set) var elapsed = 0.0
     private var nextFix = 0.0
     private var endpointFixes = 0
     private var lastProgress: AirCompassProgress?
@@ -66,6 +69,7 @@ final class WalkSimulation {
     private let backtrackMeters = 26.0
 
     let length: Double
+    var progressMeters: Double { tracker.progressMeters }
     private(set) var distance = 0.0
     private(set) var state = State.playing
     var speed = 1 {

@@ -38,11 +38,26 @@ typedef struct {
     uint32_t sound;         // one-shot AIRCOMPASS_CUE_* or NONE
 } AirCompassProgress;
 
+typedef struct {
+    double length_meters;    // filtered route length
+    double first_cue_meters; // estimated distance from start; ignore if sound is NONE
+    uint32_t sound;          // first planned AIRCOMPASS_CUE_* or NONE
+} AirCompassForecast;
+
 // Copies the walking polyline in travel order. Provide count initialized,
 // contiguous points readable for this call. Returns NULL for invalid input:
 // count outside 2..16384, |latitude| > 85, |longitude| > 180, nonfinite
 // coordinates, or a filtered route outside 10 m..50 km.
 AirCompassRoute *aircompass_route_create(const AirCompassPoint *points, uint32_t count);
+
+// Both reads are constant time. Serialize with update and free. NULL returns zeros.
+// Furthest matched position, not distance walked. May be short of the end at arrival.
+double aircompass_route_progress_meters(const AirCompassRoute *route);
+
+// Original plan, independent of progress. Assumes accurate on-route fixes;
+// an ambiguous cue position yields NONE. On turn-free routes this estimates
+// entry into the arrival zone; live arrival requires a second reliable fix.
+AirCompassForecast aircompass_route_forecast(const AirCompassRoute *route);
 
 // Submit fresh fixes in order. Accuracy outside 0..10 m or invalid coordinates
 // yield UNCERTAIN. Only TRACKING carries a side/distance/event; otherwise

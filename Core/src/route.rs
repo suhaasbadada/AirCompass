@@ -14,12 +14,23 @@ const NO_SIDE: u32 = 2;
 const REVERSAL: u32 = 3;
 
 const NONE: u32 = 0;
+const TURN_AHEAD_METERS: f64 = 30.0;
+const REVERSAL_AHEAD_METERS: f64 = 25.0;
+const ARRIVAL_METERS: f64 = 8.0;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct AirCompassPoint {
     latitude: f64,
     longitude: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct AirCompassForecast {
+    length_meters: f64,
+    first_cue_meters: f64,
+    sound: u32,
 }
 
 #[repr(C)]
@@ -92,6 +103,7 @@ struct Vertex {
     along: f64,
 }
 
+#[derive(Clone)]
 struct Turn {
     along: f64,
     angle: f64,
@@ -123,7 +135,10 @@ impl Turn {
                 return AirCompassProgress::silent(AMBIGUOUS);
             }
             result.side = REVERSAL;
-            if (10.0..=25.0).contains(&remaining) && self.emitted == NONE && along >= furthest {
+            if (10.0..=REVERSAL_AHEAD_METERS).contains(&remaining)
+                && self.emitted == NONE
+                && along >= furthest
+            {
                 result.sound = U_TURN;
                 self.emitted = U_TURN;
             }
@@ -133,7 +148,7 @@ impl Turn {
         // A missed turn can project exactly onto the corner from beyond it.
         // Never backfill an ahead cue after entering the now zone.
         if furthest <= self.along
-            && remaining <= 30.0
+            && remaining <= TURN_AHEAD_METERS
             && offset <= 5.0
             && (remaining > 0.01 || offset <= 1.0)
         {
@@ -249,6 +264,7 @@ pub struct AirCompassRoute {
     origin: AirCompassPoint,
     path: Vec<Vertex>,
     turns: VecDeque<Turn>,
+    forecast: AirCompassForecast,
     along: f64,
     pending_jump: Option<f64>,
     far_fixes: u8,
@@ -280,10 +296,11 @@ impl AirCompassRoute {
         if !(10.0..=50_000.0).contains(&along) {
             return None;
         }
-        Some(Self {
+        let mut route = Self {
             origin,
             turns: turns(&path),
             path,
+            forecast: AirCompassForecast::default(),
             along: 0.0,
             pending_jump: None,
             far_fixes: 0,
@@ -292,7 +309,42 @@ impl AirCompassRoute {
             motion: None,
             warned_at: None,
             last_reversal: None,
-        })
+        };
+        route.forecast = route.plan_forecast(along);
+        Some(route)
+    }
+
+    // Check just the opening of the first cue window, assuming accurate
+    // on-path fixes. Run guidance on a copy so no live cue is consumed.
+    fn plan_forecast(&self, length_meters: f64) -> AirCompassForecast {
+        let (along, sound) = if let Some(mut turn) = self.turns.front().cloned() {
+            let lead = if turn.reversal() {
+                REVERSAL_AHEAD_METERS
+            } else {
+                TURN_AHEAD_METERS
+            };
+            let along = (turn.along - lead).max(0.0);
+            (along, turn.guidance(along, along, 0.0, 0.0).sound)
+        } else {
+            (length_meters - ARRIVAL_METERS, ARRIVAL)
+        };
+
+        // The window opens before the endpoint, including on short routes.
+        let i = self.path.partition_point(|v| v.along <= along);
+        let (a, b) = (self.path[i - 1], self.path[i]);
+        let t = (along - a.along) / (b.along - a.along);
+        let fix = a.point.interpolate(b.point, t);
+        if sound == NONE || self.ambiguous(fix, along, 0.0, 0.0) {
+            return AirCompassForecast {
+                length_meters,
+                ..AirCompassForecast::default()
+            };
+        }
+        AirCompassForecast {
+            length_meters,
+            first_cue_meters: along,
+            sound,
+        }
     }
 
     fn projections(&self, fix: XY) -> impl Iterator<Item = (f64, f64)> {
@@ -304,6 +356,11 @@ impl AirCompassRoute {
             let offset = fix.distance(a.point.interpolate(b.point, t));
             (along, offset)
         })
+    }
+
+    fn ambiguous(&self, fix: XY, along: f64, offset: f64, accuracy: f64) -> bool {
+        self.projections(fix)
+            .any(|(s, d)| (s - along).abs() > 12.0 && d <= (offset + accuracy.max(5.0)).min(10.0))
     }
 
     fn locate(&self, fix: XY) -> (f64, f64) {
@@ -349,10 +406,7 @@ impl AirCompassRoute {
         }
         // A second plausible leg could be a crossing or a path that doubles
         // back over itself. Never pick a direction or arrive by tie-breaking.
-        if self
-            .projections(fix)
-            .any(|(s, d)| (s - along).abs() > 12.0 && d <= (offset + accuracy.max(5.0)).min(10.0))
-        {
+        if self.ambiguous(fix, along, offset, accuracy) {
             return AirCompassProgress::silent(AMBIGUOUS);
         }
         // A single jump must not consume turns or snap to the destination.
@@ -389,8 +443,9 @@ impl AirCompassRoute {
         }
         self.along = self.along.max(along);
         let end = self.path[self.path.len() - 1]; // new requires a nonzero path
-        self.near_end =
-            end.along - along <= 8.0 && fix.distance(end.point) <= 8.0 && accuracy <= 8.0;
+        self.near_end = end.along - along <= ARRIVAL_METERS
+            && fix.distance(end.point) <= ARRIVAL_METERS
+            && accuracy <= 8.0;
         if self.near_end && was_near {
             self.arrived = true;
             return AirCompassProgress {
@@ -432,6 +487,24 @@ pub unsafe extern "C" fn aircompass_route_create(
     // SAFETY: Count is bounded; the caller supplies readable storage.
     let points = unsafe { slice::from_raw_parts(points, count as usize) };
     AirCompassRoute::new(points).map_or(ptr::null_mut(), |route| Box::into_raw(Box::new(route)))
+}
+
+/// # Safety
+/// A non-null route must be a live handle from create, shared read-only for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aircompass_route_progress_meters(route: *const AirCompassRoute) -> f64 {
+    // SAFETY: The caller grants shared access for this call.
+    unsafe { route.as_ref() }.map_or(0.0, |route| route.along)
+}
+
+/// # Safety
+/// A non-null route must be a live handle from create, shared read-only for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aircompass_route_forecast(
+    route: *const AirCompassRoute,
+) -> AirCompassForecast {
+    // SAFETY: The caller grants shared access for this call.
+    unsafe { route.as_ref() }.map_or_else(AirCompassForecast::default, |route| route.forecast)
 }
 
 /// # Safety

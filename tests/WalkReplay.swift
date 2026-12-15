@@ -13,6 +13,9 @@ struct WalkReplay {
             RouteTracker(MKPolyline(coordinates: path, count: path.count))!
         }
         var tracker = makeTracker([point(0, 0), point(60, 0), point(60, 60)])
+        let forecast = tracker.forecast
+        precondition(forecast.sound == AIRCOMPASS_CUE_LEFT_AHEAD)
+        precondition(abs(forecast.first_cue_meters - 30) < 0.1 && tracker.progressMeters == 0)
         let start = Date(timeIntervalSince1970: 1_000)
         func fix(_ seconds: Double, _ east: Double, _ north: Double, accuracy: Double = 4,
                  age: Double = 0) -> AirCompassProgress? {
@@ -26,6 +29,7 @@ struct WalkReplay {
         precondition(fix(1, 40, 0, age: 8) == nil)
         precondition(fix(2, 40, 0, accuracy: 80)?.status == AIRCOMPASS_ROUTE_UNCERTAIN)
         precondition(fix(3, 40, 0)?.cue == .leftAhead)
+        precondition(abs(tracker.progressMeters - 40) < 0.1)
         precondition(fix(3, 55, 0) == nil && fix(2, 55, 0) == nil)
         precondition(fix(4, 41, 0)?.sound == AIRCOMPASS_CUE_NONE)
         let turn = fix(5, 55, 0)!.cue!
