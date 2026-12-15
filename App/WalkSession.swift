@@ -11,7 +11,8 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
     @Published private(set) var destination: MKMapItem?
     @Published private(set) var manualStart: MKMapItem?
     @Published private(set) var simulation: WalkSimulation?
-    @Published private(set) var route: MKRoute?
+    @Published private(set) var choices: [WalkingRoute] = []
+    @Published private(set) var route: WalkingRoute?
     @Published private(set) var location: CLLocation?
     @Published private(set) var status = "Search for a destination to preview a walking route."
     @Published private(set) var guidance = ""
@@ -53,7 +54,7 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
         manager.activityType = .fitness
         return manager
     }()
-    private var tracker: RouteTracker?
+    private var tracker: RouteTracker? { route?.tracker }
     private var request: Task<Void, Never>?
     private var timeout: Task<Void, Never>?
     private var listeningSince: Date?
@@ -179,27 +180,40 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
         directions.source = start
         directions.destination = destination
         directions.transportType = .walking
+        directions.requestsAlternateRoutes = true
         request = Task { [weak self] in
             do {
                 let response = try await MKDirections(request: directions).calculate()
                 guard let self, !Task.isCancelled else { return }
-                guard let walk = response.routes.first, walk.transportType == .walking else {
+                let walks = response.routes.filter { $0.transportType == .walking }
+                guard !walks.isEmpty else {
                     fail("No walking route found. Try another destination.")
                     return
                 }
-                guard let tracker = RouteTracker(walk.polyline) else {
-                    fail("This route’s shape or length isn’t supported. Try another destination.")
-                    return
-                }
-                self.tracker = tracker
-                route = walk
-                phase = .preview
-                status = manualStart == nil ? "Check the route and headphones. Simulate indoors or start a live walk."
-                    : "Simulation only · Starting at \(start.name ?? "the chosen place"). No GPS needed."
+                preview(walks.compactMap {
+                    WalkingRoute(polyline: $0.polyline, distance: $0.distance, expectedTravelTime: $0.expectedTravelTime)
+                })
             } catch {
                 if !Task.isCancelled { self?.fail("Walking directions failed. \(error.localizedDescription)") }
             }
         }
+    }
+
+    func preview(_ routes: [WalkingRoute]) {
+        choices = WalkingRoute.choices(routes)
+        guard let fastest = choices.first else {
+            fail("No supported walking routes. Try another destination.")
+            return
+        }
+        route = fastest
+        phase = .preview
+        status = manualStart == nil ? "Check the route and headphones. Simulate indoors or start a live walk."
+            : "Simulation only · Starting at \(manualStart?.name ?? "the chosen place"). No GPS needed."
+    }
+
+    func chooseRoute(_ id: UUID) {
+        guard phase == .preview, let choice = choices.first(where: { $0.id == id }) else { return }
+        route = choice
     }
 
     func start() {
@@ -236,7 +250,7 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
         request = nil
         stopListening()
         phase = .idle
-        tracker = nil
+        choices = []
         simulation = nil
         manualStart = nil
         route = nil
@@ -262,7 +276,7 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
         stopListening()
         request?.cancel()
         manualStart = nil
-        tracker = nil
+        choices = []
         location = nil
         route = nil
         guidance = ""

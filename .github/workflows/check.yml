@@ -30,6 +30,8 @@ jobs:
       - run: .build/history
       - run: sh Tools/build-mac.sh App/WalkHistory.swift App/Soundprint.swift tests/SoundprintReplay.swift -o .build/soundprint
       - run: .build/soundprint
+      - run: sh Tools/build-mac.sh App/RouteTracker.swift App/WalkingRoute.swift App/WalkHistory.swift App/WalkSession.swift tests/QuietStart.swift -o .build/quiet
+      - run: .build/quiet
       - run: brew install xcodegen
       - run: xcodegen generate
       - run: xcodebuild -project AirCompass.xcodeproj -scheme AirCompass -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build

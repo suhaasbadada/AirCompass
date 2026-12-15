@@ -51,6 +51,12 @@ Xcode builds the matching Rust library automatically. Regenerate the project aft
 2. In the **AirCompass** target’s **Signing & Capabilities**, leave automatic signing enabled, select your **Personal Team** and choose a unique bundle identifier such as `com.yourname.AirCompass`. No paid capabilities or API keys are required.
 3. Select the phone as the run destination and press **⌘R**. If prompted, trust the developer under **General → VPN & Device Management**. Run again from Xcode when free provisioning expires (typically seven days).
 
+### Choose a Quiet Start
+
+Want to hear the end of a podcast before the first turn? The preview estimates **when the first cue will sound** and how long the whole walk will take. If Apple Maps offers distinct walking routes, the fastest is selected first. Tap a different option to compare its route line, first sound and extra time. **Longest quiet start** marks an alternative only when it offers a longer forecast than the fastest route.
+
+Rust locates the first planned cue window on the route. AirCompass scales that distance by Apple Maps’ estimated walking pace. On a straight route the first signal may be arrival. Overlapping paths can prevent an estimate. Quiet Start never mutes guidance: walking speed, GPS quality and unplanned warnings can change the timing.
+
 ### Simulate a walk indoors
 
 1. In **Walk**, search for a destination and select it. Choose **Search for a start** and pick a starting place. Apple Maps supplies a real walking route between the two places without a GPS fix. If you're already waiting for GPS, tap **Search for a start instead**.
@@ -103,6 +109,8 @@ sh Tools/build-mac.sh App/WalkHistory.swift tests/HistoryReplay.swift -o .build/
 .build/history
 sh Tools/build-mac.sh App/WalkHistory.swift App/Soundprint.swift tests/SoundprintReplay.swift -o .build/soundprint
 .build/soundprint
+sh Tools/build-mac.sh App/RouteTracker.swift App/WalkingRoute.swift App/WalkHistory.swift App/WalkSession.swift tests/QuietStart.swift -o .build/quiet
+.build/quiet
 sh render.sh
 python3 tests/sound.py
 open AirCompass.wav

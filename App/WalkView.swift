@@ -171,6 +171,7 @@ struct WalkView: View {
             action("Search for a start", "magnifyingglass", orange, session.searchForStart)
             Button("Change destination", action: session.end)
         case .preview:
+            quietStart
             if session.manualStart == nil {
                 action("Start walk", "figure.walk", blue, session.start)
             }
@@ -239,7 +240,58 @@ struct WalkView: View {
         }
     }
 
-    private func preview(_ route: MKRoute) -> some View {
+    private var quietStart: some View {
+        let fastest = session.choices.first
+        let quiet = WalkingRoute.quieterAlternative(in: session.choices)
+        return VStack(alignment: .leading, spacing: 10) {
+            Label("Quiet Start", systemImage: "waveform").font(.headline)
+            ForEach(session.choices) { option in
+                let selected = session.route?.id == option.id
+                let extra = option.expectedTravelTime - (fastest?.expectedTravelTime ?? 0)
+                let single = session.choices.count == 1
+                Button {
+                    session.chooseRoute(option.id)
+                } label: {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(single ? "Walking route" : option.id == fastest?.id ? "Fastest"
+                                 : option.id == quiet ? "Longest quiet start" : "Alternative")
+                                .font(.headline).foregroundStyle(selected ? blue : .primary)
+                            if let first = option.firstCue {
+                                Text(first.seconds < 1 ? "\(first.cue.name) at the start"
+                                     : "\(first.cue.name) in ~\(time(first.seconds))")
+                            } else {
+                                Text("First cue uncertain · check the route")
+                            }
+                            Text("\(time(option.expectedTravelTime)) total" +
+                                 (extra > 0 ? " · +\(time(extra)) vs fastest"
+                                  : !single && option.id != fastest?.id ? " · same time" : ""))
+                                .font(.subheadline).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if !single {
+                            Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                                .foregroundStyle(selected ? blue : .secondary)
+                        }
+                    }
+                    .padding(12).background(.white.opacity(selected ? 0.10 : 0.04),
+                                            in: RoundedRectangle(cornerRadius: 14))
+                }
+                .buttonStyle(.plain).multilineTextAlignment(.leading)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .disabled(single)
+            }
+            Text("Estimates use Apple Maps walking time. Alerts stay on and may come sooner.")
+                .font(.footnote).foregroundStyle(.secondary)
+        }
+    }
+
+    private func time(_ seconds: TimeInterval) -> String {
+        Duration.seconds(max(1, seconds.rounded()))
+            .formatted(.units(allowed: [.hours, .minutes, .seconds], width: .abbreviated))
+    }
+
+    private func preview(_ route: WalkingRoute) -> some View {
         let location = session.location
         let distance = Measurement(value: route.distance, unit: UnitLength.meters)
             .formatted(.measurement(width: .abbreviated, usage: .road))
@@ -260,6 +312,7 @@ struct WalkView: View {
                         .tint(blue)
                 }
             }
+            .id(route.id)
             .frame(height: 200).clipShape(RoundedRectangle(cornerRadius: 16))
             if let location {
                 Text("Location accuracy: ±\(location.horizontalAccuracy.rounded(.up), format: .number) m")

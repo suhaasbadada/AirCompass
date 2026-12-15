@@ -22,10 +22,12 @@ struct AirCompass: App {
             .onChange(of: phase) { _, state in
                 if state != .active { audio.stop("Audio paused.") }
             }
-            .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { _ in
+            .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)
+                .receive(on: RunLoop.main)) { _ in
                 audio.stop("Audio interrupted. Check your headphones.")
             }
-            .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)) { event in
+            .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)
+                .receive(on: RunLoop.main)) { event in
                 let reason = event.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
                 if reason != AVAudioSession.RouteChangeReason.categoryChange.rawValue {
                     audio.stop("Output changed. Check your headphones.")
