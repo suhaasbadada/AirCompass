@@ -73,6 +73,7 @@ struct WalkView: View {
                             ProgressView().accessibilityHidden(true)
                         }
                         Text(session.status)
+                            .font(session.phase == .preview ? .subheadline : .body)
                     }
                 }
                 if session.needsLocationSettings, let settings = URL(string: UIApplication.openSettingsURLString) {
@@ -101,7 +102,7 @@ struct WalkView: View {
                     }.buttonStyle(.plain)
                     cueSamples
                 }
-                if showIntro || !planning {
+                if showIntro || (!planning && session.phase != .preview) {
                     Label(audio.status, systemImage: "headphones")
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
@@ -338,11 +339,8 @@ struct WalkView: View {
             if let route = session.route {
                 OpeningSounds(route: route).id(route.id)
             }
+            WalkReadiness(start: session.location, isLive: session.manualStart == nil, pocketMode: $pocketMode)
             if session.manualStart == nil {
-                Toggle("Pocket mode", isOn: $pocketMode)
-                Text(pocketMode ? "Keep GPS and turn sounds active when locked or using another app. Pause or end to stop."
-                     : "Locking your phone or switching apps pauses this walk.")
-                    .font(.footnote).foregroundStyle(.secondary)
                 action("Start walk", "figure.walk", blue, session.start)
             }
             action("Simulate Walk", "play.circle.fill", orange, session.simulate)
@@ -528,8 +526,12 @@ struct WalkView: View {
                     Marker("Simulated", systemImage: "figure.walk", coordinate: walk.coordinate)
                         .tint(orange)
                 } else if let location {
-                    Marker("Your location", systemImage: "location.fill", coordinate: location.coordinate)
+                    Marker(session.phase == .preview ? "Starting point" : "Your location",
+                           systemImage: session.phase == .preview ? "mappin" : "location.fill",
+                           coordinate: location.coordinate)
                         .tint(blue)
+                } else if let start = session.manualStart {
+                    Marker(item: start).tint(blue)
                 }
             }
             .id(route.id)
@@ -542,7 +544,8 @@ struct WalkView: View {
                             center(CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude))
                         } label: {
                             Image(systemName: following ? "location.fill" : "location").frame(width: 44, height: 44)
-                        }.accessibilityLabel(session.phase == .walking ? "Follow walker" : "Center on walker")
+                        }.accessibilityLabel(session.phase == .walking ? "Follow walker"
+                                             : session.phase == .preview ? "Center on start" : "Center on walker")
                             .accessibilityAddTraits(following ? .isSelected : [])
                     }
                     Button { following = false; camera = .automatic } label: {
@@ -551,11 +554,46 @@ struct WalkView: View {
                 }.background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14)).padding(10)
             }
             .clipShape(RoundedRectangle(cornerRadius: 16))
-            if let location {
+            if let location, session.phase == .walking {
                 Text("Location accuracy: ±\(units.format(location.horizontalAccuracy, accuracy: true))")
                     .font(.subheadline).foregroundStyle(.secondary)
             }
         }
+    }
+}
+
+private struct WalkReadiness: View {
+    let start: CLLocation?
+    let isLive: Bool
+    @Binding var pocketMode: Bool
+    @EnvironmentObject private var audio: CuePlayer
+    @AppStorage("distanceUnits") private var units = DistanceUnits.metric
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label(audio.status, systemImage: "headphones")
+                .font(.subheadline).fixedSize(horizontal: false, vertical: true)
+            if isLive {
+                Divider()
+                if let start {
+                    let accuracy = units.format(start.horizontalAccuracy, accuracy: true)
+                    let limit = units.format(10, accuracy: true)
+                    Label("Starting fix ±\(accuracy)", systemImage: "location.circle")
+                        .font(.subheadline.weight(.medium))
+                    Text("GPS checks again when you start. Cues wait for ±\(limit) or better and a clear route match.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                } else {
+                    Label("GPS will check your position when you start.", systemImage: "location.circle")
+                        .font(.subheadline)
+                }
+                Toggle("Pocket mode", isOn: $pocketMode)
+                Text(pocketMode ? "GPS and cues stay active when locked. Pause or end to stop."
+                     : "Locking your phone or switching apps pauses guidance.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        .padding(16)
+        .background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 18))
     }
 }
 
