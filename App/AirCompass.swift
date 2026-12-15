@@ -56,9 +56,12 @@ struct AirCompass: App {
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)
-                .receive(on: DispatchQueue.main)) { event in
-                let reason = event.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
-                audio.routeChanged(reason.flatMap(AVAudioSession.RouteChangeReason.init))
+                .map { event -> DispatchTime? in
+                    let raw = event.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+                    let reason = raw.flatMap(AVAudioSession.RouteChangeReason.init)
+                    return reason == .oldDeviceUnavailable || reason == .noSuitableRouteForCategory ? .now() : nil
+                }.receive(on: DispatchQueue.main)) { invalidatedAt in
+                audio.checkOutput(invalidatedAt: invalidatedAt)
             }
             .onReceive(NotificationCenter.default.publisher(for: .AVAudioEngineConfigurationChange)
                 .receive(on: DispatchQueue.main)) { event in
@@ -77,12 +80,14 @@ struct AirCompass: App {
                 audio.checkOutput()
             }
             .onReceive(AVAudioSession.sharedInstance().publisher(for: \.promptStyle, options: .new)
-                .receive(on: DispatchQueue.main)) { _ in
-                audio.checkOutput()
+                .map { $0 == .none ? DispatchTime.now() : nil }
+                .receive(on: DispatchQueue.main)) { invalidatedAt in
+                audio.checkOutput(invalidatedAt: invalidatedAt)
             }
             .onReceive(AVAudioSession.sharedInstance().publisher(for: \.outputVolume, options: .new)
-                .map { $0 == 0 }.removeDuplicates().receive(on: DispatchQueue.main)) { _ in
-                audio.checkOutput()
+                .map { $0 == 0 }.removeDuplicates().map { $0 ? DispatchTime.now() : nil }
+                .receive(on: DispatchQueue.main)) { invalidatedAt in
+                audio.checkOutput(invalidatedAt: invalidatedAt)
             }
         }
     }
@@ -96,7 +101,7 @@ final class CuePlayer: ObservableObject {
     private let changed = "Output changed. Select your headphones and try Sound check."
     @Published private(set) var playingSoundprint: UUID?
     private let session = AVAudioSession.sharedInstance()
-    private var servicesAvailable = true
+    private var playback = CuePlaybackState()
     private var sessionActive = false
     private var graph: Graph?
 
@@ -105,16 +110,14 @@ final class CuePlayer: ObservableObject {
     private final class Graph {
         let engine = AVAudioEngine()
         let player = AVAudioPlayerNode()
-        var playback: CuePlayback
 
-        init(_ playback: CuePlayback) {
-            self.playback = playback
+        init() {
             engine.attach(player)
             engine.connect(player, to: engine.mainMixerNode, format: Cue.format)
         }
     }
 
-    private func clearPlayback() {
+    private func tearDownGraph() {
         let old = graph
         graph = nil
         playingSoundprint = nil
@@ -127,7 +130,8 @@ final class CuePlayer: ObservableObject {
     }
 
     func stop(_ message: String) {
-        clearPlayback()
+        playback.stop()
+        tearDownGraph()
         status = message
     }
 
@@ -142,34 +146,27 @@ final class CuePlayer: ObservableObject {
         let route = CueRoute(headphoneID: id, handsFree: port?.portType == .bluetoothHFP,
                              channels: session.outputNumberOfChannels, sampleRate: session.sampleRate,
                              monoAudio: UIAccessibility.isMonoAudioEnabled, shortPrompts: style == .short,
-                             promptsAllowed: style != .none)
+                             promptsAllowed: style != .none, muted: session.outputVolume == 0)
         return (route, port?.portName ?? "Headphones")
     }
 
-    func checkOutput(disconnected: Bool = false) {
-        guard servicesAvailable else {
+    func checkOutput(invalidatedAt: DispatchTime? = nil) {
+        guard playback.servicesAvailable else {
             status = restarting
             return
         }
-        if let graph {
-            if graph.playback.canContinue(on: output.route, engineRunning: graph.engine.isRunning,
-                                          disconnected: disconnected) { return }
-            clearPlayback()
+        var current = output
+        guard playback.refresh(on: current.route, engineRunning: graph?.engine.isRunning == true,
+                               playerRunning: graph?.player.isPlaying == true, invalidatedAt: invalidatedAt) else { return }
+        if graph != nil {
+            tearDownGraph()
+            current = output
         }
-        let current = output
         switch current.route.output(replay: false) {
         case .unavailable(let message): status = message
         case .pitch: status = pitchGuide
-        case .stereo:
-            status = session.outputVolume == 0 ? "\(current.name) · Raise the headphone volume and try Sound check."
-                : "Output: \(current.name). Verify stereo in Sound check."
+        case .stereo: status = "Output: \(current.name). Verify stereo in Sound check."
         }
-    }
-
-    func routeChanged(_ reason: AVAudioSession.RouteChangeReason?) {
-        // Don't let a delayed category notification erase blocked cue feedback.
-        if reason == .categoryChange && graph == nil { return }
-        checkOutput(disconnected: reason == .oldDeviceUnavailable)
     }
 
     func configurationChanged(_ engine: AVAudioEngine?) {
@@ -182,11 +179,11 @@ final class CuePlayer: ObservableObject {
         // only a fresh cue may attempt activation, including during a call.
         sessionActive = false
         stop("Audio interrupted. Check your headphones. The next cue will try again.")
-        if servicesAvailable && output.route.headphoneID == nil { checkOutput() }
+        if playback.servicesAvailable && output.route.headphoneID == nil { checkOutput() }
     }
 
     func mediaServices(available: Bool) {
-        servicesAvailable = available
+        playback.mediaServices(available: available)
         sessionActive = false
         graph = nil
         playingSoundprint = nil
@@ -209,10 +206,12 @@ final class CuePlayer: ObservableObject {
         if let graph {
             let current = output
             let next = CuePlayback(route: current.route, simulation: simulation)
-            if graph.playback.canAppend(next, engineRunning: graph.engine.isRunning, playerRunning: graph.player.isPlaying) {
+            if let tail = playback.current,
+               tail.canAppend(next, engineRunning: graph.engine.isRunning, playerRunning: graph.player.isPlaying) {
                 return (next, current.name)
             }
-            clearPlayback()
+            playback.stop()
+            tearDownGraph()
         }
         try session.setCategory(.playback, mode: replay ? .default : .voicePrompt, options: .mixWithOthers)
         // Mixable prompts aren't Now Playing audio. Request a system
@@ -226,7 +225,7 @@ final class CuePlayer: ObservableObject {
 
     private func play(enqueue: Bool, cue: Cue? = nil, soundprint: UUID? = nil,
                       render: () throws -> AVAudioPCMBuffer) {
-        guard servicesAvailable else {
+        guard playback.servicesAvailable else {
             blocked(restarting, cue: cue)
             return
         }
@@ -242,24 +241,23 @@ final class CuePlayer: ObservableObject {
             case .stereo: break
             }
             let appending = graph != nil
-            let active = graph ?? Graph(request)
+            let active = graph ?? Graph()
             if !appending {
                 graph = active
                 try active.engine.start()
             }
             let player = active.player
             func stillValid() -> Bool {
-                request.canContinue(on: output.route, engineRunning: active.engine.isRunning)
-                    && (!appending || player.isPlaying)
+                request.canContinue(on: output.route, engineRunning: active.engine.isRunning,
+                                    playerRunning: !appending || player.isPlaying)
             }
-            active.playback = request
             let volume = UserDefaults.standard.object(forKey: "cueVolume") as? Double ?? 1
             player.volume = Float(min(1, max(0.1, volume)))
-            guard stillValid() else { return blocked(changed, cue: cue) }
+            guard stillValid(), playback.schedule(request) else { return blocked(changed, cue: cue) }
             player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
                 Task { @MainActor in
-                    guard let self, self.graph?.playback.id == request.id else { return }
-                    self.clearPlayback()
+                    guard let self, self.playback.finish(request) else { return }
+                    self.tearDownGraph()
                     self.checkOutput()
                 }
             }
@@ -273,7 +271,16 @@ final class CuePlayer: ObservableObject {
     }
 
     private func blocked(_ message: String, cue: Cue?) {
-        stop(cue.map { "\($0.name) · \(message)" } ?? message)
+        let route = playback.servicesAvailable ? output.route : nil
+        let reason: String
+        if case .unavailable(let advice) = route?.output(replay: cue == nil) {
+            reason = advice
+        } else {
+            reason = message
+        }
+        playback.stop(blockedOn: route)
+        tearDownGraph()
+        status = cue.map { "\($0.name) · \(reason)" } ?? reason
         if cue != nil && UIApplication.shared.applicationState == .active {
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         }

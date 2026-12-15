@@ -14,6 +14,7 @@ struct CueRoute: Equatable {
     let monoAudio: Bool
     let shortPrompts: Bool
     let promptsAllowed: Bool
+    let muted: Bool
 
     func output(replay: Bool) -> CueOutput {
         guard headphoneID != nil else {
@@ -24,6 +25,9 @@ struct CueRoute: Equatable {
         }
         guard promptsAllowed else {
             return .unavailable("iOS has paused prompts. Try again after microphone use ends.")
+        }
+        guard !muted else {
+            return .unavailable("Raise the headphone volume and try Sound check.")
         }
         if handsFree || shortPrompts {
             if replay { return .unavailable("Replay needs stereo headphones outside a call.") }
@@ -40,15 +44,60 @@ struct CuePlayback {
     let route: CueRoute
     let simulation: Bool
 
-    func canContinue(on current: CueRoute, engineRunning: Bool, disconnected: Bool = false) -> Bool {
-        // A rapid disconnect/reconnect can report the original UID again.
-        !disconnected && engineRunning && route == current
+    func canContinue(on current: CueRoute, engineRunning: Bool, playerRunning: Bool) -> Bool {
+        engineRunning && playerRunning && route == current
     }
 
     // Only consecutive simulation cues may share a queue. Never restart a
     // stopped node: its scheduled buffers can belong to a previous route.
     func canAppend(_ next: CuePlayback, engineRunning: Bool, playerRunning: Bool) -> Bool {
-        simulation && next.simulation && playerRunning && canContinue(on: next.route, engineRunning: engineRunning)
+        simulation && next.simulation && canContinue(on: next.route, engineRunning: engineRunning, playerRunning: playerRunning)
+    }
+}
+
+// Only the tail buffer owns completion. Idle output observations may update
+// feedback, but must never acquire ownership or restart a cancelled queue.
+struct CuePlaybackState {
+    private(set) var servicesAvailable = true
+    private(set) var current: CuePlayback?
+    private var blockedRoute: CueRoute?
+    private var queueStart = DispatchTime.now()
+
+    mutating func mediaServices(available: Bool) {
+        servicesAvailable = available
+        stop()
+    }
+
+    mutating func stop(blockedOn route: CueRoute? = nil) {
+        current = nil
+        blockedRoute = route
+    }
+
+    // A rapid disconnect/reconnect or brief suppression can leave an identical
+    // snapshot. Only invalidate the queue that existed when the notification
+    // was posted, not a fresh one started before main delivered it.
+    mutating func refresh(on route: CueRoute, engineRunning: Bool, playerRunning: Bool,
+                          invalidatedAt: DispatchTime? = nil) -> Bool {
+        guard servicesAvailable, blockedRoute != route else { return false }
+        let invalidated = invalidatedAt.map { $0 >= queueStart } ?? false
+        if !invalidated, let current,
+           current.canContinue(on: route, engineRunning: engineRunning, playerRunning: playerRunning) { return false }
+        stop()
+        return true
+    }
+
+    mutating func schedule(_ request: CuePlayback, at time: DispatchTime = .now()) -> Bool {
+        guard servicesAvailable else { return false }
+        if current == nil { queueStart = time }
+        current = request
+        blockedRoute = nil
+        return true
+    }
+
+    mutating func finish(_ request: CuePlayback) -> Bool {
+        guard current?.id == request.id else { return false }
+        stop()
+        return true
     }
 }
 

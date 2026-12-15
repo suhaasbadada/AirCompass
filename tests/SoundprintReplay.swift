@@ -4,9 +4,10 @@ import AVFoundation
 struct SoundprintReplay {
     static func checkRecovery() {
         func route(_ id: String? = "A", handsFree: Bool = false, channels: Int = 2,
-                   rate: Double = 48000, mono: Bool = false, short: Bool = false, allowed: Bool = true) -> CueRoute {
+                   rate: Double = 48000, mono: Bool = false, short: Bool = false,
+                   allowed: Bool = true, muted: Bool = false) -> CueRoute {
             CueRoute(headphoneID: id, handsFree: handsFree, channels: channels, sampleRate: rate,
-                     monoAudio: mono, shortPrompts: short, promptsAllowed: allowed)
+                     monoAudio: mono, shortPrompts: short, promptsAllowed: allowed, muted: muted)
         }
         func blocked(_ route: CueRoute, replay: Bool = false) {
             guard case .unavailable(let reason) = route.output(replay: replay), !reason.isEmpty else {
@@ -25,7 +26,9 @@ struct SoundprintReplay {
         blocked(call, replay: true)
         blocked(route(short: true), replay: true)
         for invalid in [route(nil), route(nil, short: true), route(channels: 1), route(mono: true),
-                        route(handsFree: true, channels: 0), route(rate: 0), route(handsFree: true, allowed: false)] {
+                        route(handsFree: true, channels: 0), route(rate: 0), route(handsFree: true, allowed: false),
+                        route(allowed: false), route(short: true, allowed: false), route(muted: true),
+                        route(handsFree: true, channels: 1, muted: true)] {
             blocked(invalid)
             blocked(invalid, replay: true)
         }
@@ -42,14 +45,76 @@ struct SoundprintReplay {
         precondition(!first.canAppend(next, engineRunning: false, playerRunning: true))
         precondition(!first.canAppend(next, engineRunning: true, playerRunning: false))
         for changed in [route(nil), route("B"), call, route(channels: 1), route(rate: 44100),
-                        route(mono: true), route(short: true), route(allowed: false)] {
-            precondition(!first.canContinue(on: changed, engineRunning: true))
+                        route(mono: true), route(short: true), route(allowed: false), route(muted: true)] {
+            precondition(!first.canContinue(on: changed, engineRunning: true, playerRunning: true))
             precondition(!first.canAppend(CuePlayback(route: changed, simulation: true),
                                           engineRunning: true, playerRunning: true))
         }
-        let reconnected = CuePlayback(route: route(), simulation: true)
-        precondition(!first.canContinue(on: reconnected.route, engineRunning: true, disconnected: true))
-        precondition(reconnected.id != first.id && reconnected.route.output(replay: false) == .stereo)
+
+        var state = CuePlaybackState()
+        func refresh(_ route: CueRoute, invalidatedAt: DispatchTime? = nil, player: Bool = true) -> Bool {
+            state.refresh(on: route, engineRunning: true, playerRunning: player, invalidatedAt: invalidatedAt)
+        }
+        // Only the final scheduled buffer may release a live queue. A stopped
+        // node is stale even when the engine and headphone route survive.
+        precondition(state.schedule(first) && state.schedule(next))
+        precondition(!state.finish(first) && !refresh(stereo))
+        precondition(refresh(stereo, player: false) && state.current == nil)
+
+        // Calls can enter and exit on the same headset. Neither the transition
+        // nor a late call completion may play over or cancel fresh stereo.
+        let pitch = CuePlayback(route: call, simulation: false)
+        precondition(state.schedule(preview) && refresh(call) && state.current == nil)
+        precondition(state.schedule(pitch) && !refresh(call))
+        precondition(refresh(stereo) && state.current == nil)
+        let restored = CuePlayback(route: stereo, simulation: false)
+        precondition(state.schedule(restored) && !state.finish(pitch))
+        precondition(state.finish(restored) && !state.finish(restored))
+
+        // Delayed notifications preserve the blocked cue's explanation until
+        // prompt policy changes. Lifting a block must never retry that cue.
+        let suppressed = route(allowed: false)
+        state.stop(blockedOn: suppressed)
+        precondition(!refresh(suppressed) && refresh(stereo) && state.current == nil)
+        for unavailable in [suppressed, route(muted: true), route(nil)] {
+            let playing = CuePlayback(route: stereo, simulation: true)
+            precondition(state.schedule(playing) && refresh(unavailable))
+            precondition(refresh(stereo) && !state.finish(playing) && state.current == nil)
+        }
+
+        // An unplug/replug can finish before main sees the event. An append
+        // shares the old queue's fate; a fresh graph after the event does not.
+        let unplug = DispatchTime(uptimeNanoseconds: 200)
+        let queued = CuePlayback(route: stereo, simulation: true)
+        precondition(state.schedule(first, at: DispatchTime(uptimeNanoseconds: 100)))
+        precondition(state.schedule(queued, at: DispatchTime(uptimeNanoseconds: 300)))
+        precondition(refresh(stereo, invalidatedAt: unplug))
+        precondition(state.current == nil && !state.finish(queued))
+        let reconnected = CuePlayback(route: stereo, simulation: true)
+        precondition(state.schedule(reconnected, at: DispatchTime(uptimeNanoseconds: 400)))
+        precondition(!refresh(stereo, invalidatedAt: unplug))
+
+        // Rapid inactive/background/active cycles must also drop every tail.
+        state.stop()
+        state.stop()
+        precondition(refresh(stereo) && state.current == nil)
+        let resumed = CuePlayback(route: stereo, simulation: true)
+        precondition(state.schedule(resumed) && !state.finish(reconnected) && state.finish(resumed))
+
+        // Reset can arrive with or without a preceding services-lost event.
+        for lost in [true, false] {
+            let old = CuePlayback(route: call, simulation: true)
+            precondition(state.schedule(old))
+            if lost {
+                state.mediaServices(available: false)
+                state.stop()
+                precondition(!state.schedule(preview) && !refresh(stereo) && state.current == nil)
+            }
+            state.mediaServices(available: true)
+            precondition(refresh(stereo) && state.current == nil)
+            let fresh = CuePlayback(route: stereo, simulation: false)
+            precondition(state.schedule(fresh) && !state.finish(old) && state.finish(fresh))
+        }
     }
 
     @MainActor static func main() throws {
