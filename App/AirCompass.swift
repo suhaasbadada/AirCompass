@@ -5,14 +5,44 @@ import UIKit
 
 @main
 struct AirCompass: App {
+    @AppStorage("appearance") private var appearance = Appearance.system
+    @StateObject private var audio = CuePlayer()
+    @StateObject private var history = WalkHistory()
+    @Environment(\.scenePhase) private var phase
+
     var body: some Scene {
-        WindowGroup { SoundLab() }
+        WindowGroup {
+            TabView {
+                WalkView(history: history).tabItem { Label("Walk", systemImage: "figure.walk") }
+                SoundLab().tabItem { Label("Sound check", systemImage: "headphones") }
+                HistoryView().tabItem { Label("History", systemImage: "waveform") }
+                SettingsView().tabItem { Label("Settings", systemImage: "gearshape") }
+            }
+            .environmentObject(audio)
+            .environmentObject(history)
+            .preferredColorScheme(appearance.scheme)
+            .onChange(of: phase) { _, state in
+                if state != .active { audio.stop("Audio paused.") }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)
+                .receive(on: RunLoop.main)) { _ in
+                audio.stop("Audio interrupted. Check your headphones.")
+            }
+            .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)
+                .receive(on: RunLoop.main)) { event in
+                let reason = event.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+                if reason != AVAudioSession.RouteChangeReason.categoryChange.rawValue {
+                    audio.stop("Output changed. Check your headphones.")
+                }
+            }
+        }
     }
 }
 
 @MainActor
 final class CuePlayer: ObservableObject {
-    @Published var status = "Connect your AirPods, then choose a cue."
+    @Published var status = "Connect stereo headphones and try Sound check."
+    @Published private(set) var playingSoundprint: UUID?
     private let session = AVAudioSession.sharedInstance()
     private let engine = AVAudioEngine()
     private let player = AVAudioPlayerNode()
@@ -25,22 +55,49 @@ final class CuePlayer: ObservableObject {
 
     func stop(_ message: String) {
         generation += 1
+        playingSoundprint = nil
         player.stop()
         engine.stop()
         try? session.setActive(false, options: .notifyOthersOnDeactivation)
         status = message
     }
 
-    func play(_ side: Side, now: Bool) {
+    func checkOutput() {
+        let outputs = session.currentRoute.outputs
+        guard outputs.count == 1, let output = outputs.first,
+              Self.supports(output), !UIAccessibility.isMonoAudioEnabled else {
+            status = "Select stereo headphones and turn off Mono Audio for cues."
+            return
+        }
+        status = "Output: \(output.portName). Verify stereo in Sound check."
+    }
+
+    private static func supports(_ output: AVAudioSessionPortDescription) -> Bool {
+        [.bluetoothA2DP, .bluetoothLE, .headphones].contains(output.portType)
+    }
+
+    func play(_ cue: Cue, enqueue: Bool = false) {
+        play(enqueue: enqueue && playingSoundprint == nil) { try cue.buffer() }
+    }
+
+    func playSoundprint(_ record: WalkRecord) {
+        play(enqueue: false, soundprint: record.id) { try SoundprintAudio.buffer(record.events) }
+    }
+
+    private func play(enqueue: Bool, soundprint: UUID? = nil, render: () throws -> AVAudioPCMBuffer) {
         generation += 1
         let request = generation
-        player.stop()
+        // Simulation can cross two cue boundaries within a single sound.
+        // Schedule in order on the same node, and let only the final buffer
+        // deactivate the session. Manual previews still replace one another.
+        if !enqueue { player.stop() }
+        playingSoundprint = nil
         do {
+            let buffer = try render()
             try session.setCategory(.playback, mode: .default, options: .mixWithOthers)
             try session.setActive(true)
             let outputs = session.currentRoute.outputs
-            guard outputs.count == 1, let output = outputs.first,
-                  [.bluetoothA2DP, .bluetoothLE, .headphones].contains(output.portType),
+            guard outputs.count == 1, let output = outputs.first, Self.supports(output),
                   session.outputNumberOfChannels >= 2, !UIAccessibility.isMonoAudioEnabled else {
                 stop("Select stereo headphones and check your audio settings.")
                 return
@@ -50,13 +107,16 @@ final class CuePlayer: ObservableObject {
                 return
             }
             if !engine.isRunning { try engine.start() }
-            player.scheduleBuffer(Cue.buffer(side, now: now), completionCallbackType: .dataPlayedBack) { [weak self] _ in
+            let volume = UserDefaults.standard.object(forKey: "cueVolume") as? Double ?? 1
+            player.volume = Float(min(1, max(0.1, volume)))
+            player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
                 Task { @MainActor in
                     guard let self, self.generation == request else { return }
                     self.stop("Ready for another cue.")
                 }
             }
-            player.play()
+            if !player.isPlaying { player.play() }
+            playingSoundprint = soundprint
             status = "Playing · \(output.portName)"
         } catch {
             stop("Audio unavailable. Check your output and try again.")
@@ -65,62 +125,59 @@ final class CuePlayer: ObservableObject {
 }
 
 struct SoundLab: View {
-    @StateObject private var audio = CuePlayer()
-    @State private var side = Side.left
-    @State private var now = false
-    @Environment(\.scenePhase) private var phase
+    @EnvironmentObject private var audio: CuePlayer
+    @State private var selected = Cue.leftAhead
 
-    private func tint(_ side: Side) -> Color {
-        side == .left ? Color(red: 0.46, green: 0.79, blue: 1) : Color(red: 1, green: 0.67, blue: 0.46)
+    private func tint(_ cue: Cue) -> Color {
+        switch cue {
+        case .leftAhead, .leftNow: Color(red: 0.46, green: 0.79, blue: 1)
+        case .rightAhead, .rightNow: Color(red: 1, green: 0.67, blue: 0.46)
+        case .uTurn: .cyan
+        case .wrongWay: .yellow
+        case .arrival: .mint
+        }
+    }
+
+    private func preview(_ cue: Cue, _ description: String? = nil) -> some View {
+        Button {
+            selected = cue
+            audio.play(cue)
+        } label: {
+            VStack(spacing: 4) {
+                Label(cue.name, systemImage: cue.symbol).font(.headline)
+                if let description { Text(description).font(.subheadline) }
+            }
+            .padding(8).frame(maxWidth: .infinity, minHeight: 52)
+            .background(tint(cue), in: RoundedRectangle(cornerRadius: 16))
+            .foregroundStyle(.black)
+        }
     }
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 24) {
+            VStack(spacing: 14) {
                 Label("AirCompass", systemImage: "location.north.circle.fill")
                     .font(.title2.bold())
                 Text("Stereo sound check · No GPS").foregroundStyle(.secondary)
                 ZStack {
                     ForEach(1...3, id: \.self) { ring in
-                        Circle().stroke(tint(side).opacity(0.24)).padding(CGFloat(ring * 18))
+                        Circle().stroke(tint(selected).opacity(0.24)).padding(CGFloat(ring * 10))
                     }
-                    Image(systemName: side == .left ? "arrow.turn.up.left" : "arrow.turn.up.right")
-                        .font(.system(size: 68, weight: .bold)).foregroundStyle(tint(side))
-                }.frame(height: 238).accessibilityHidden(true)
-                Text("\(side.name) \(now ? "now" : "ahead")").font(.largeTitle.bold())
-                Text("One pulse means ahead. Two mean turn now.")
-                ForEach([false, true], id: \.self) { immediate in
-                    HStack(spacing: 12) {
-                        ForEach(Side.allCases, id: \.rawValue) { direction in
-                            Button {
-                                side = direction
-                                now = immediate
-                                audio.play(direction, now: immediate)
-                            } label: {
-                                Text("\(direction.name) \(immediate ? "now" : "ahead")")
-                                    .font(.headline).frame(maxWidth: .infinity, minHeight: 52)
-                                    .background(tint(direction), in: RoundedRectangle(cornerRadius: 16))
-                                    .foregroundStyle(.black)
-                            }
-                        }
-                    }
-                }
+                    Image(systemName: selected.symbol)
+                        .font(.system(size: 44, weight: .bold)).foregroundStyle(tint(selected))
+                }.frame(height: 140).accessibilityHidden(true)
+                Text(selected.name).font(.title.bold())
                 Text(audio.status).foregroundStyle(.secondary)
+                Text("One pulse means ahead. Two mean turn now.")
+                HStack { preview(.leftAhead); preview(.rightAhead) }
+                HStack { preview(.leftNow); preview(.rightNow) }
+                preview(.uTurn, "High–low–high · planned reversal")
+                preview(.wrongWay, "Falling pair · check your route")
+                preview(.arrival, "Soft rising chime · near the end")
             }.multilineTextAlignment(.center).padding(24)
         }
-        .background(Color(red: 0.063, green: 0.094, blue: 0.176).ignoresSafeArea())
-        .preferredColorScheme(.dark)
-        .onChange(of: phase) { _, state in
-            if state != .active { audio.stop("Paused. Tap a cue to resume.") }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { _ in
-            audio.stop("Audio interrupted. Tap a cue to retry.")
-        }
-        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)) { event in
-            let reason = event.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
-            if reason != AVAudioSession.RouteChangeReason.categoryChange.rawValue {
-                audio.stop("Output changed. Check your headphones and retry.")
-            }
-        }
+        .background(Color.walkBackground.ignoresSafeArea())
+        .onAppear { audio.checkOutput() }
+        .onDisappear { audio.stop("Sound check stopped.") }
     }
 }

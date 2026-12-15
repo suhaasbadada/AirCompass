@@ -1,0 +1,63 @@
+import MapKit
+
+// These previews exist only in memory. The first cue is planned by the
+// same Rust tracker that will provide live guidance if this route is chosen.
+struct WalkingRoute: Identifiable {
+    struct FirstCue {
+        let cue: Cue
+        let seconds: TimeInterval
+    }
+
+    let id = UUID()
+    let polyline: MKPolyline
+    let distance: Double
+    let expectedTravelTime: TimeInterval
+    let tracker: RouteTracker
+    let firstCue: FirstCue?
+
+    init?(polyline: MKPolyline, distance: Double, expectedTravelTime: TimeInterval) {
+        guard distance.isFinite, distance > 0, expectedTravelTime.isFinite, expectedTravelTime > 0,
+              let tracker = RouteTracker(polyline) else { return nil }
+        self.polyline = polyline
+        self.distance = distance
+        self.expectedTravelTime = expectedTravelTime
+        self.tracker = tracker
+        let plan = tracker.forecast
+        if let cue = Cue(rawValue: plan.sound), plan.length_meters > 0,
+           (0...plan.length_meters).contains(plan.first_cue_meters) {
+            let fraction = plan.first_cue_meters / plan.length_meters
+            firstCue = FirstCue(cue: cue, seconds: expectedTravelTime * fraction)
+        } else {
+            firstCue = nil
+        }
+    }
+
+    static func choices(_ routes: [WalkingRoute]) -> [WalkingRoute] {
+        var result: [WalkingRoute] = []
+        for route in routes.sorted(by: { $0.expectedTravelTime < $1.expectedTravelTime }) {
+            guard !result.contains(where: { other in
+                let count = route.polyline.pointCount
+                guard other.polyline.pointCount == count else { return false }
+                let a = route.polyline.points(), b = other.polyline.points()
+                return (0..<count).allSatisfy { a[$0].x == b[$0].x && a[$0].y == b[$0].y }
+            }) else { continue }
+            result.append(route)
+        }
+        return result
+    }
+
+    // Break ties in favor of the fastest. Don't promise a quieter start when
+    // the fastest route has no reliable forecast to compare against.
+    static func quieterAlternative(in choices: [WalkingRoute]) -> UUID? {
+        guard let fastest = choices.first?.firstCue else { return nil }
+        var longest = fastest.seconds.rounded()
+        var best: UUID?
+        for route in choices.dropFirst() {
+            if let first = route.firstCue, first.seconds.rounded() > longest {
+                longest = first.seconds.rounded()
+                best = route.id
+            }
+        }
+        return best
+    }
+}

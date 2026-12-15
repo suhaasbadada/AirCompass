@@ -3,16 +3,39 @@ on: [push, pull_request]
 permissions:
   contents: read
 jobs:
+  core:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: Core
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
   ios:
     runs-on: macos-15
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
       - run: sh render.sh
       - run: python3 tests/sound.py
+      - run: sh Tools/build-mac.sh App/RouteTracker.swift tests/WalkReplay.swift -o .build/replay
+      - run: .build/replay
+      - run: sh Tools/build-mac.sh App/RouteTracker.swift tests/SimulationReplay.swift -o .build/simReplay
+      - run: .build/simReplay
+      - run: sh Tools/build-mac.sh App/WalkHistory.swift tests/HistoryReplay.swift -o .build/history
+      - run: .build/history
+      - run: sh Tools/build-mac.sh App/WalkHistory.swift App/Soundprint.swift tests/SoundprintReplay.swift -o .build/soundprint
+      - run: .build/soundprint
+      - run: sh Tools/build-mac.sh App/RouteTracker.swift App/WalkingRoute.swift App/WalkHistory.swift App/WalkSession.swift tests/QuietStart.swift -o .build/quiet
+      - run: .build/quiet
       - run: brew install xcodegen
       - run: xcodegen generate
       - run: xcodebuild -project AirCompass.xcodeproj -scheme AirCompass -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
+      - run: xcodebuild -project AirCompass.xcodeproj -scheme AirCompass -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
   web:
     runs-on: ubuntu-latest
     timeout-minutes: 10

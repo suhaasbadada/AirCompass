@@ -1,0 +1,95 @@
+import Combine
+import MapKit
+
+@main
+struct QuietStartTests {
+    @MainActor static func main() {
+        func point(_ east: Double, _ north: Double) -> CLLocationCoordinate2D {
+            CLLocationCoordinate2D(latitude: north / 111_195, longitude: east / 111_195)
+        }
+        func option(_ points: [CLLocationCoordinate2D], seconds: Double) -> WalkingRoute {
+            let path = MKPolyline(coordinates: points, count: points.count)
+            return WalkingRoute(polyline: path, distance: 200, expectedTravelTime: seconds)!
+        }
+
+        let start = point(0, 0), end = point(60, 140)
+        let fast = option([start, point(60, 0), end], seconds: 160)
+        let quiet = option([start, point(0, 140), end], seconds: 180)
+        let duplicate = option([start, point(60, 0), end], seconds: 200)
+        let choices = WalkingRoute.choices([quiet, duplicate, fast])
+        precondition(choices.map(\.id) == [fast.id, quiet.id])
+        precondition(WalkingRoute.quieterAlternative(in: choices) == quiet.id)
+        precondition(fast.firstCue?.cue == .leftAhead && quiet.firstCue?.cue == .rightAhead)
+        precondition(abs(fast.firstCue!.seconds - 24) < 0.1)
+        precondition(abs(quiet.firstCue!.seconds - 99) < 0.1)
+        precondition(quiet.expectedTravelTime - fast.expectedTravelTime == 20)
+        precondition(fast.tracker.progressMeters == 0 && quiet.tracker.progressMeters == 0)
+        precondition(WalkingRoute.quieterAlternative(in: [fast]) == nil)
+
+        let immediate = option([start, point(20, 0), point(20, 100)], seconds: 100)
+        precondition(immediate.firstCue?.seconds == 0)
+        let straight = option([start, point(0, 200)], seconds: 100)
+        precondition(straight.firstCue?.cue == .arrival && abs(straight.firstCue!.seconds - 96) < 0.1)
+        let overlap = option([start, point(0, 100), start], seconds: 120)
+        precondition(overlap.firstCue == nil)
+        precondition(WalkingRoute.quieterAlternative(in: [overlap, quiet]) == nil)
+
+        // Exercise selection through the actual session. No location manager,
+        // directions request or audio output is needed for this rehearsal.
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let history = WalkHistory(directory: directory)
+        let suite = UUID().uuidString
+        let preferences = UserDefaults(suiteName: suite)!
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let session = WalkSession(history: history, preferences: preferences)
+        var triggered: [Cue] = []
+        let subscription = session.cues.sink { triggered.append($0) }
+        defer { subscription.cancel() }
+        session.preview([quiet, fast, duplicate])
+        precondition(session.route?.id == fast.id && session.choices.count == 2)
+        session.chooseRoute(quiet.id)
+        session.simulate()
+        session.chooseRoute(fast.id)
+        precondition(session.route?.id == quiet.id && session.isGuiding)
+        session.setSpeed(10)
+        session.advanceSimulation(seconds: 2)
+        session.leaveScreen()
+        session.advanceSimulation(seconds: 500)
+        precondition(!session.isGuiding && history.records.isEmpty)
+        session.resumeSimulation()
+        for _ in 0..<180 { session.advanceSimulation(seconds: 0.1) }
+        precondition(!session.isGuiding && session.simulation?.state == .arrived)
+        precondition(session.location == nil && session.route?.tracker.progressMeters == 0)
+        precondition(triggered == [.rightAhead, .rightNow, .arrival])
+        session.endSimulation()
+        precondition(session.phase == .preview && history.records.count == 1)
+        let saved = history.records[0]
+        precondition(saved.completed && saved.isSimulation && saved.events.map(\.cue) == triggered)
+        precondition((137...141).contains(saved.activeDuration) && saved.progressMeters > 192)
+
+        session.chooseRoute(fast.id)
+        session.simulate()
+        session.advanceSimulation(seconds: 25)
+        session.pause()
+        session.endSimulation()
+        let records = WalkHistory(directory: directory).records
+        precondition(records.count == 2 && records.allSatisfy(\.isSimulation))
+        precondition(!records[0].completed && records[0].events.map(\.cue) == [.leftAhead])
+        precondition(!session.isGuiding && session.route?.tracker.progressMeters == 0)
+        preferences.set(false, forKey: "saveRehearsals")
+        preferences.set(5, forKey: "simulationSpeed")
+        session.simulate()
+        precondition(session.simulation?.speed == 5)
+        session.setSpeed(2)
+        session.restartSimulation()
+        precondition(session.simulation?.speed == 5)
+        session.advanceSimulation(seconds: 5)
+        session.endSimulation()
+        precondition(WalkHistory(directory: directory).records.count == 2)
+        precondition(DistanceUnits.imperial.format(1609.344) == "1 mi")
+        precondition(DistanceUnits.imperial.format(10, accuracy: true) == "33 ft")
+        precondition(DistanceUnits.metric.format(1000) == "1 km")
+        print("Quiet Start forecasts, route selection, cue order and saved rehearsal lifecycle passed")
+    }
+}

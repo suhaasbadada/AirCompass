@@ -1,36 +1,47 @@
 import AVFoundation
 
-enum Side: Int, CaseIterable {
-    case left, right
-    var name: String { self == .left ? "Left" : "Right" }
-}
+enum Cue: UInt32, Codable {
+    // AIRCOMPASS_CUE_* in AirCompassRoute.h
+    case leftAhead = 1, leftNow = 2, rightAhead = 3, rightNow = 4
+    case uTurn = 5, wrongWay = 6, arrival = 7
 
-enum Cue {
-    static let rate = 48_000.0
+    var name: String {
+        switch self {
+        case .leftAhead: "Left ahead"
+        case .leftNow: "Left now"
+        case .rightAhead: "Right ahead"
+        case .rightNow: "Right now"
+        case .uTurn: "U-turn ahead"
+        case .wrongWay: "Walking back"
+        case .arrival: "Arrived"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .leftAhead, .leftNow: "arrow.turn.up.left"
+        case .rightAhead, .rightNow: "arrow.turn.up.right"
+        case .uTurn: "arrow.uturn.down"
+        case .wrongWay: "exclamationmark.triangle.fill"
+        case .arrival: "flag.checkered"
+        }
+    }
+
+    static let rate = Double(aircompass_sample_rate())
     static let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2)!
+    var duration: TimeInterval { Double(aircompass_frames(rawValue)) / Self.rate }
 
-    static func buffer(_ side: Side, now: Bool) -> AVAudioPCMBuffer {
-        let pulseFrames = Int(rate * 0.26)
-        let spacing = Int(rate * 0.32)
-        let frames = AVAudioFrameCount(pulseFrames + (now ? spacing : 0))
-        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames)!
+    enum RenderError: Error { case unavailable }
+
+    func buffer() throws -> AVAudioPCMBuffer {
+        let frames = aircompass_frames(rawValue)
+        guard frames > 0,
+              let buffer = AVAudioPCMBuffer(pcmFormat: Self.format, frameCapacity: frames),
+              let channels = buffer.floatChannelData,
+              aircompass_render(rawValue, channels[0], channels[1], buffer.frameCapacity) == frames else {
+            throw RenderError.unavailable
+        }
         buffer.frameLength = frames
-        let channels = buffer.floatChannelData!
-        for channel in 0...1 {
-            channels[channel].update(repeating: 0, count: Int(frames))
-        }
-        let frequency = side == .left ? 660.0 : 880.0
-        for pulse in 0..<(now ? 2 : 1) {
-            let offset = spacing * pulse
-            for i in 0..<pulseFrames {
-                let t = Double(i) / rate
-                let phase = 2 * Double.pi * frequency * t
-                let envelope = min(1, t / 0.012) * exp(-12 * t) * min(1, (0.26 - t) / 0.04)
-                let sample = Float(0.14 * envelope * (sin(phase) + 0.18 * sin(2 * phase)))
-                channels[side.rawValue][offset + i] = sample
-                channels[1 - side.rawValue][offset + i] = 0.12 * sample
-            }
-        }
         return buffer
     }
 }

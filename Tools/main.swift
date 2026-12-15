@@ -3,16 +3,17 @@ import AVFoundation
 
 let rate = Cue.rate
 let format = Cue.format
-let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 8 * 48_000)!
+let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(8 * rate))!
 buffer.frameLength = buffer.frameCapacity
 let channels = buffer.floatChannelData!
 for channel in 0...1 {
     channels[channel].update(repeating: 0, count: Int(buffer.frameLength))
 }
 
-for (index, side) in [Side.left, .right, .left, .right].enumerated() {
-    let offset = Int((0.5 + Double(index) * 2) * rate)
-    let cue = Cue.buffer(side, now: index >= 2)
+let sounds: [Cue] = [.leftAhead, .rightAhead, .leftNow, .rightNow, .uTurn, .wrongWay, .arrival]
+for (index, sound) in sounds.enumerated() {
+    let offset = Int((0.5 + Double(index)) * rate)
+    let cue = try sound.buffer()
     for channel in 0...1 {
         channels[channel].advanced(by: offset).update(
             from: cue.floatChannelData![channel], count: Int(cue.frameLength)

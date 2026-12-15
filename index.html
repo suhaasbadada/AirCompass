@@ -3,82 +3,186 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AirCompass — AirPods walking navigation | Stereo sound demo</title>
-<meta name="description" content="Try directional walking cues in stereo headphones. AirCompass is a Swift experiment in spatial audio navigation for iPhone and AirPods.">
+<meta name="description" content="Try seven walking cues in stereo headphones. AirCompass is an audio navigation experiment for iPhone and AirPods.">
 <meta name="theme-color" content="#10182d">
 <meta property="og:title" content="AirCompass — Hear your next turn">
-<meta property="og:description" content="Can you tell left from right without looking down? Try four headphone cues.">
+<meta property="og:description" content="Can you tell left from right without looking down? Try seven headphone cues.">
 <meta property="og:type" content="website">
 <meta property="og:image" content="https://raw.githubusercontent.com/suhaasbadada/AirCompass/main/preview.png">
 <meta name="twitter:card" content="summary_large_image">
 <style>
 *{box-sizing:border-box}
-body{margin:0;background:#10182d;color:#f8faff;font:17px/1.5 system-ui,sans-serif;min-height:100svh;display:grid;place-items:center}
-main{width:min(100%,1120px);padding:36px;display:grid;grid-template-columns:1fr 1fr;gap:6%;align-items:center}
+body{margin:0;background:radial-gradient(ellipse at 72% 40%,#192c4b,transparent 64%),#10182d;color:#f8faff;font:17px/1.5 system-ui,sans-serif;min-height:100svh;display:grid;place-items:center}
+main{width:min(100%,1136px);padding:32px 36px;display:grid;grid-template-columns:1fr 1.12fr;gap:6%;align-items:center}
 header{display:flex;align-items:center;gap:10px;font-size:24px;font-weight:740;letter-spacing:-1px}
-h1{font-size:clamp(50px,6.2vw,84px);line-height:1;letter-spacing:-.065em;margin:36px 0 22px}
-p{color:#c2cce3;max-width:39ch}
-a{color:#76caff;text-underline-offset:4px}
-section{border-radius:32px;background:#1b2744;padding:28px;text-align:center;--cue:#76caff}
-.status{display:flex;justify-content:space-between;font-weight:650;font-size:14px;color:#c2cce3}
-.signal{color:var(--cue);width:195px;max-width:70%;display:block;margin:12px auto}
-h2{margin:0;font-size:36px;letter-spacing:-1.4px}
-section p{margin:2px auto 22px;font-size:15px}
-.controls{display:grid;grid-template-columns:1fr 1fr;gap:9px}
-button{border:0;background:#10182d;color:var(--side);padding:14px 6px;border-radius:16px;font:inherit;font-weight:680;cursor:pointer}
-button:nth-child(odd){--side:#76caff}
-button:nth-child(even){--side:#ffab76}
-button:hover,button:focus-visible{outline:2px solid var(--side)}
-button[aria-pressed=true]{background:var(--side);color:#10182d}
-@media(max-width:740px){main{grid-template-columns:1fr;gap:24px;padding:22px}h1{margin:20px 0}section{padding:18px}.signal{width:138px}button{font-size:15px}}
+h1{font-size:clamp(50px,6.7vw,84px);line-height:1;letter-spacing:-.065em;margin:36px 0 24px}
+h1 span,a{color:#81d4ff}
+p{color:#c2cce3;max-width:39ch;margin:0 0 16px}
+a{display:inline-flex;align-items:center;gap:6px;font-weight:600;font-size:16px;text-decoration:none;margin-top:12px}
+a:hover{text-decoration:underline;text-underline-offset:4px}
+section{border:1px solid #ffffff18;border-radius:30px;background:#1b2945;box-shadow:0 20px 50px #060e202e;padding:24px;text-align:center}
+.status{display:flex;align-items:center;gap:9px;font-weight:650;font-size:16px}
+.status span{margin-left:auto;font-size:14px;color:#b7c5dc;font-weight:500}
+.signal{display:flex;align-items:center;gap:3%;margin:12px auto 6px;color:var(--cue)}
+.dial{width:144px;max-width:45%}
+.wave{flex:1;min-width:0;stroke-width:3;stroke-linecap:round;stroke:currentColor}
+.wave:first-child{transform:scaleX(-1)}
+h2{margin:0;font-size:32px;line-height:1.2;letter-spacing:-1px}
+section p{margin:4px auto 22px;font-size:15px}
+.controls{display:grid;grid-template-columns:repeat(6,1fr);gap:10px}
+button{display:flex;align-items:center;justify-content:center;gap:9px;grid-column:span 3;border:1px solid #ffffff0d;background:#101b32;color:var(--cue);padding:13px 4px;border-radius:14px;font:inherit;font-weight:650;cursor:pointer}
+button:nth-child(n+5){grid-column:span 2;flex-direction:column;gap:6px;font-size:15px}
+.icon{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2.25;stroke-linecap:round;stroke-linejoin:round}
+button:nth-child(n+5) .icon{width:26px;height:26px}
+button:hover{border-color:var(--cue)}
+button:focus-visible{outline:2px solid white;outline-offset:2px}
+button[aria-pressed=true]{background:var(--cue);color:#10182d}
+@media(max-width:980px){
+  main{padding:24px;gap:4%}
+  section{padding:18px}
+  .controls{gap:8px}
+  button:nth-child(n+5){font-size:14px}
+}
+@media(max-width:760px){
+  main{max-width:540px;grid-template-columns:1fr;gap:22px;padding:22px 16px}
+  header{font-size:20px}header svg{width:30px;height:30px}
+  h1{margin:20px 0 14px}p{font-size:16px;margin-bottom:10px}
+  a{margin-top:4px;font-size:15px}
+  .dial{width:112px}
+  h2{font-size:27px}
+  section{padding:16px;border-radius:22px}
+  section p{margin-bottom:16px;font-size:14px}
+  button{font-size:15px;gap:6px;padding:11px 2px}
+}
+@media(max-width:390px){
+  .controls{gap:6px}
+  button:nth-child(n+5){font-size:13px;line-height:1.25;justify-content:flex-start;text-wrap:balance}
+  .status,.status span{font-size:13px}
+  section{padding:12px}
+}
 </style>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+<defs>
+  <path id="left" d="M19 21v-9a5 5 0 0 0-5-5H4m5-5L4 7l5 5"/>
+  <use id="right" href="#left" transform="translate(24 0) scale(-1 1)"/>
+  <path id="uturn" d="M19 21V10a7 7 0 0 0-14 0v7m-4-4 4 4 4-4"/>
+  <path id="warning" d="M10.3 4a2 2 0 0 1 3.4 0l8 14a2 2 0 0 1-1.7 3H4a2 2 0 0 1-1.7-3zM12 9v4m0 4v.1"/>
+  <g id="flag">
+    <path d="M4 22V3h16v12H4"/>
+    <path fill="currentColor" stroke="none" d="M4 3h4v4H4zm8 0h4v4h-4zM8 7h4v4H8zm8 0h4v4h-4zM4 11h4v4H4zm8 0h4v4h-4z"/>
+  </g>
+</defs>
+</svg>
 <main>
 <div>
 <header><svg width="36" height="36" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="12" fill="#304469"/><path d="M18 4 14 14 6 20 10 10Z" fill="#76caff"/><path d="M18 4 14 14 10 10Z" fill="white"/></svg>AirCompass</header>
-<h1>Hear your<br>next turn.</h1>
-<p>What if you could follow a walking route without looking down or talking over your music?</p>
-<p>Put on stereo headphones. Try a cue, then look away and listen for the direction.</p>
+<h1>Hear your<br><span>next turn.</span></h1>
+<p>Put on stereo headphones and tap a cue. Listen for a lower pitch on the left and a higher pitch on the right.</p>
+<p>One note in that ear means a turn is ahead. Two quick notes mean turn now.</p>
 <a href="https://github.com/suhaasbadada/AirCompass">Explore the iPhone project on GitHub ↗</a>
 </div>
 <section aria-label="Stereo sound check">
-<div class="status"><span>Sound check</span><span>Demo · No GPS</span></div>
-<svg class="signal" viewBox="0 0 200 200" fill="none" stroke="currentColor" aria-hidden="true">
-<circle cx="100" cy="100" r="96" opacity=".18"/><circle cx="100" cy="100" r="77" opacity=".28"/><circle cx="100" cy="100" r="58" opacity=".4"/>
-<path id="arrow" d="M130 144V91Q130 73 112 73H64M88 49L64 73L88 97" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
-</svg>
-<div aria-live="polite"><h2>Left ahead</h2><p id="detail">One pulse in your left ear</p></div>
-<div class="controls">
-<button aria-pressed="true">Left ahead</button><button aria-pressed="false">Right ahead</button>
-<button aria-pressed="false">Left now</button><button aria-pressed="false">Right now</button>
+<div class="status">
+  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 15v-3a9 9 0 0 1 18 0v3M3 14h4v7H5a2 2 0 0 1-2-2zM21 14h-4v7h2a2 2 0 0 0 2-2z"/></svg>
+  Sound check <span>7 cues · No GPS</span>
 </div>
+<div class="signal" aria-hidden="true">
+  <svg class="wave" viewBox="0 0 144 80"><path/></svg>
+  <svg class="dial" viewBox="0 0 144 144" fill="none" stroke="currentColor">
+    <circle cx="72" cy="72" r="68" opacity=".5" stroke-width="6" pathLength="120" stroke-dasharray=".45 1.55"/>
+    <circle cx="72" cy="72" r="56" opacity=".35"/>
+    <circle cx="72" cy="72" r="49" fill="currentColor" opacity=".09"/>
+    <svg x="40" y="40" width="64" height="64" viewBox="0 0 24 24" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"><use/></svg>
+  </svg>
+  <svg class="wave" viewBox="0 0 144 80"><path/></svg>
+</div>
+<div aria-live="polite" aria-atomic="true"><h2></h2><p id="detail"></p></div>
+<div class="controls"></div>
 </section>
 </main>
 <script>
+const rate = 48000;
+// Each note is [onset ms, duration ms, frequency Hz, gain].
+function turn(side, now) {
+  const left = side === 'Left', hz = left ? 660 : 880;
+  return {
+    label: `${side} ${now ? 'now' : 'ahead'}`,
+    icon: side.toLowerCase(), color: left ? '#81d4ff' : '#ffad81',
+    detail: `${now ? 'Two notes' : 'One note'} in your ${side.toLowerCase()} ear`,
+    pan: left ? [1, .12] : [.12, 1],
+    notes: now ? [[0, 115, hz, .12], [150, 155, hz, .14]] : [[0, 180, hz, .135]]
+  };
+}
+const score = [
+  turn('Left', false), turn('Right', false), turn('Left', true), turn('Right', true),
+  {
+    label: 'U-turn ahead', icon: 'uturn', color: '#c7adff',
+    detail: 'High, low, high in both ears', pan: [1, 1],
+    notes: [[0, 115, 740, .084], [88, 120, 493.88, .078], [180, 150, 740, .09]]
+  },
+  {
+    label: 'Walking back', icon: 'warning', color: '#ffda78',
+    detail: 'Two falling notes in both ears', pan: [1, 1],
+    notes: [[0, 155, 440, .094], [135, 180, 293.66, .096]]
+  },
+  {
+    label: 'Arrived', icon: 'flag', color: '#79e5c1',
+    detail: 'Three rising notes in both ears', pan: [1, 1],
+    notes: [[0, 260, 392, .057], [72, 270, 587.33, .048], [145, 265, 784, .055]]
+  }
+];
+
+function smooth(x) {
+  x = Math.max(0, Math.min(1, x));
+  return x * x * (3 - 2 * x);
+}
+
+function synthesize(notes) {
+  const end = Math.max(...notes.map(([start, duration]) => start + duration));
+  const samples = new Float64Array(end * 48);
+  for (const [start, duration, hz, gain] of notes) {
+    const n = duration * 48;
+    for (let i = 0; i < n; i++) {
+      const t = i / rate;
+      const env = smooth(t / .007) * smooth((n - 1 - i) / (rate * .028)) * Math.exp(-2.9 * i / n);
+      const phase = 2 * Math.PI * hz * (t + .00018 * (1 - Math.exp(-t / .014)));
+      samples[start * 48 + i] += gain * env * (Math.sin(phase)
+        + .13 * Math.exp(-24 * t) * Math.sin(2 * phase)
+        + .035 * Math.exp(-36 * t) * Math.sin(3 * phase));
+    }
+  }
+  // The Rust renderer sums in f64, then pans the mixed sample in f32.
+  return new Float32Array(samples);
+}
+
+// Show the peak level in each ear, reading outward from the dial.
+function waveform(samples, gain) {
+  let path = '';
+  for (let bar = 0; bar < 36; bar++) {
+    const start = Math.floor(bar * samples.length / 36);
+    const end = Math.floor((bar + 1) * samples.length / 36);
+    let peak = 0;
+    for (let i = start; i < end; i++) peak = Math.max(peak, Math.abs(samples[i]));
+    const h = Math.round(peak * gain * 300);
+    path += `M${bar * 4 + 2} ${40 - h}v${2 * h}`;
+  }
+  return path;
+}
+
 let audio, current;
-const buttons = document.querySelectorAll('button');
+const controls = document.querySelector('.controls');
 const detail = document.querySelector('#detail');
-buttons.forEach((button, index) => button.onclick = async () => {
-  const right = index % 2 === 1, count = index < 2 ? 1 : 2;
-  buttons.forEach(b => b.setAttribute('aria-pressed', String(b === button)));
-  document.querySelector('section').style.setProperty('--cue', getComputedStyle(button).getPropertyValue('--side'));
-  document.querySelector('#arrow').setAttribute('transform', right ? 'translate(200 0) scale(-1 1)' : '');
-  document.querySelector('h2').textContent = button.textContent;
-  detail.textContent = `${count === 1 ? 'One pulse' : 'Two pulses'} in your ${right ? 'right' : 'left'} ear`;
+async function play(samples, pan) {
   try {
     audio ??= new AudioContext();
     await audio.resume();
     current?.stop();
-    const rate = audio.sampleRate;
-    const buffer = audio.createBuffer(2, Math.ceil(rate * 0.6), rate);
-    const primary = buffer.getChannelData(Number(right)), other = buffer.getChannelData(Number(!right));
-    for (let pulse = 0; pulse < count; pulse++) {
-      for (let i = 0; i < 0.26 * rate; i++) {
-        const t = i / rate, n = i + Math.round(pulse * 0.32 * rate);
-        const phase = 2 * Math.PI * (right ? 880 : 660) * t;
-        const envelope = Math.min(1,t/0.012) * Math.exp(-12*t) * Math.min(1,(0.26-t)/0.04);
-        primary[n] = 0.14 * envelope * (Math.sin(phase) + 0.18 * Math.sin(2*phase));
-        other[n] = primary[n] * 0.12;
-      }
-    }
+    const buffer = audio.createBuffer(2, samples.length, rate);
+    pan.forEach((level, channel) => {
+      const gain = Math.fround(level);
+      const output = buffer.getChannelData(channel);
+      for (let i = 0; i < samples.length; i++) output[i] = samples[i] * gain;
+    });
     current = audio.createBufferSource();
     current.buffer = buffer;
     current.connect(audio.destination);
@@ -86,6 +190,32 @@ buttons.forEach((button, index) => button.onclick = async () => {
   } catch {
     detail.textContent = 'Audio unavailable. Try a browser with Web Audio enabled.';
   }
+}
+
+score.forEach((cue, index) => {
+  const button = document.createElement('button');
+  button.style.setProperty('--cue', cue.color);
+  button.innerHTML = `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#${cue.icon}"/></svg>${cue.label}`;
+  controls.append(button);
+  button.setAttribute('aria-pressed', 'false');
+
+  const samples = synthesize(cue.notes);
+  function select() {
+    controls.querySelector('[aria-pressed=true]')?.setAttribute('aria-pressed', 'false');
+    button.setAttribute('aria-pressed', 'true');
+    document.querySelector('.signal').style.setProperty('--cue', cue.color);
+    document.querySelector('.dial use').setAttribute('href', `#${cue.icon}`);
+    document.querySelectorAll('.wave path').forEach((path, channel) => {
+      path.setAttribute('d', waveform(samples, cue.pan[channel]));
+    });
+    document.querySelector('h2').textContent = cue.label;
+    detail.textContent = cue.detail;
+  }
+  if (index === 0) select();
+  button.onclick = () => {
+    select();
+    play(samples, cue.pan);
+  };
 });
 </script>
 </html>
