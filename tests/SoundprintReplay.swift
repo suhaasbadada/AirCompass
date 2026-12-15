@@ -17,6 +17,7 @@ struct SoundprintReplay {
 
         let stereo = route()
         let call = route(handsFree: true, channels: 1, rate: 16000)
+        precondition(stereo.useMediaMode && !call.useMediaMode && !route(short: true).useMediaMode)
         precondition(stereo.output(replay: true) == .stereo)
         precondition(call.output(replay: false) == .pitch)
         precondition(route(handsFree: true).output(replay: false) == .pitch)
@@ -31,6 +32,7 @@ struct SoundprintReplay {
                         route(handsFree: true, channels: 1, muted: true)] {
             blocked(invalid)
             blocked(invalid, replay: true)
+            precondition(!invalid.useMediaMode)
         }
 
         // A self-generated category change may leave the route intact. A new
@@ -39,6 +41,13 @@ struct SoundprintReplay {
         let first = CuePlayback(route: stereo, kind: .simulation)
         let next = CuePlayback(route: stereo, kind: .simulation)
         let preview = CuePlayback(route: stereo, kind: .standard)
+        let manual = CuePlayback(route: route(rate: 44100), kind: .preview)
+        let started = manual.afterStartup(on: stereo)!
+        precondition(started.route == stereo && started.kind == .preview)
+        for unsafe in [route(nil), route("B"), call, route(channels: 1), route(rate: 0),
+                       route(mono: true), route(short: true), route(allowed: false), route(muted: true)] {
+            precondition(manual.afterStartup(on: unsafe) == nil)
+        }
         precondition(first.canAppend(next, engineRunning: true, playerRunning: true))
         precondition(!first.canAppend(preview, engineRunning: true, playerRunning: true))
         precondition(!preview.canAppend(next, engineRunning: true, playerRunning: true))
@@ -55,6 +64,36 @@ struct SoundprintReplay {
         func refresh(_ route: CueRoute, invalidatedAt: DispatchTime? = nil, player: Bool = true) -> Bool {
             state.refresh(on: route, engineRunning: true, playerRunning: player, invalidatedAt: invalidatedAt)
         }
+        // A second tap during a sound cannot cut it off. A tap after the
+        // callback can reuse the player; the previous expiry must do nothing.
+        precondition(state.schedule(started))
+        precondition(state.previewAction(on: stereo, engineRunning: true, playerRunning: true) == .busy)
+        precondition(state.holdPreview(started))
+        precondition(state.previewAction(on: stereo, engineRunning: true, playerRunning: true) == .reuse)
+        precondition(state.previewAction(on: route(nil), engineRunning: true, playerRunning: true) == .replace)
+        precondition(state.previewAction(on: stereo, engineRunning: false, playerRunning: true) == .replace)
+        let spaced = CuePlayback(route: stereo, kind: .preview)
+        precondition(state.schedule(spaced) && !state.holdingPreview && !state.finish(started))
+        precondition(state.holdPreview(spaced) && refresh(route(nil)) && !state.finish(spaced))
+        precondition(!state.holdingPreview && state.current == nil)
+        state.stop(blockedOn: stereo)
+        precondition(!refresh(route(rate: 44100)) && refresh(route("B")))
+        // Native completion may advance a simulation only while that exact
+        // request still owns the route. Neither timeout nor disconnect retries.
+        precondition(state.schedule(first) && state.awaitingCompletion(of: first))
+        precondition(state.enqueueSimulation(.rightAhead, on: stereo))
+        precondition(state.enqueueSimulation(.arrival, on: stereo))
+        precondition(state.nextSimulation(after: first, on: stereo) == .rightAhead)
+        precondition(state.schedule(next) && !state.awaitingCompletion(of: first))
+        precondition(state.nextSimulation(after: first, on: stereo) == nil)
+        precondition(state.nextSimulation(after: next, on: route(nil)) == nil)
+        precondition(refresh(route(nil)) && !state.awaitingCompletion(of: next))
+        precondition(state.schedule(first) && state.nextSimulation(after: first, on: stereo) == nil)
+        precondition(state.enqueueSimulation(.arrival, on: stereo))
+        state.stop()
+        let reference = CuePlayback(route: stereo, kind: .reference)
+        precondition(state.schedule(reference) && !state.enqueueSimulation(.arrival, on: stereo))
+        precondition(refresh(call) && !state.finish(reference))
         // Only the final scheduled buffer may release a live queue. A stopped
         // node is stale even when the engine and headphone route survive.
         precondition(state.schedule(first) && state.schedule(next))
@@ -142,8 +181,129 @@ struct SoundprintReplay {
         }
     }
 
+    // Drive the production AVAudioPlayerNode and mixer without opening an
+    // output device. Check the rendered timeline, not just the source buffers.
+    static func checkGraph() throws {
+        func makeGraph() throws -> CueGraph {
+            let engine = AVAudioEngine()
+            try engine.enableManualRenderingMode(.offline, format: Cue.format, maximumFrameCount: 480)
+            let graph = try CueGraph(engine: engine)
+            try engine.start()
+            return graph
+        }
+        func render(_ graph: CueGraph, frames: Int) throws -> [[Float]] {
+            let block = AVAudioPCMBuffer(pcmFormat: Cue.format, frameCapacity: 480)!
+            var result = [[Float](), [Float]()]
+            while result[0].count < frames {
+                let count = min(480, frames - result[0].count)
+                let status = try graph.engine.renderOffline(AVAudioFrameCount(count), to: block)
+                precondition(status == .success && Int(block.frameLength) == count)
+                for ear in 0...1 {
+                    result[ear].append(contentsOf: UnsafeBufferPointer(start: block.floatChannelData![ear], count: count))
+                }
+            }
+            return result
+        }
+        for cue in Cue.allCases {
+            let graph = try makeGraph()
+            for cold in [true, false] {
+                let source = try cue.buffer()
+                let done = DispatchSemaphore(value: 0)
+                try graph.schedule(source, coldBluetooth: cold, volume: 1) { _ in done.signal() }
+                if cold { try graph.startPlayer() }
+                // Manual rendering runs faster than the async scheduling
+                // thread. Allow it to publish a warm buffer, then verify
+                // every frame from its onset rather than timing that thread.
+                let frames = Int(source.frameLength) + (cold ? 320 : 1000) * 48 + 480
+                let samples = try render(graph, frames: frames)
+                let lead = samples[0].firstIndex { $0 != 0 }! - 1
+                precondition(cold ? lead == 220 * 48 : (0...1000 * 48).contains(lead))
+                let end = lead + Int(source.frameLength)
+                for ear in 0...1 {
+                    precondition(samples[ear][..<lead].allSatisfy { $0 == 0 })
+                    precondition(samples[ear][end...].allSatisfy { $0 == 0 })
+                    let original = UnsafeBufferPointer(start: source.floatChannelData![ear], count: Int(source.frameLength))
+                    precondition(samples[ear][lead..<end].elementsEqual(original))
+                }
+                if [.leftAhead, .leftNow, .rightAhead, .rightNow].contains(cue) {
+                    let left = cue == .leftAhead || cue == .leftNow
+                    let signal = samples[left ? 0 : 1]
+                    let weak = samples[left ? 1 : 0]
+                    precondition(signal.max()! > 6 * weak.max()!)
+                    // Count upward crossings over 100 ms of each pulse.
+                    let double = cue == .leftNow || cue == .rightNow
+                    for onset in double ? [0, 150] : [0] {
+                        let start = lead + onset * 48
+                        let cycles = (start..<(start + 4800)).filter { signal[$0] <= 0 && signal[$0 + 1] > 0 }
+                        precondition(abs(cycles.count - (left ? 66 : 88)) <= 1)
+                    }
+                    if double {
+                        precondition(signal[(lead + 115 * 48)..<(lead + 150 * 48)].allSatisfy { $0 == 0 })
+                    }
+                }
+                precondition(done.wait(timeout: .now() + 1) == .success)
+                precondition(graph.player.isPlaying)
+            }
+            graph.stop()
+        }
+        let interrupted = try makeGraph()
+        try interrupted.schedule(Cue.leftNow.buffer(), coldBluetooth: true, volume: 1) { _ in }
+        try interrupted.startPlayer()
+        let onset = try render(interrupted, frames: 260 * 48)
+        precondition(onset[0].contains { $0 != 0 })
+        interrupted.stop()
+        let restored = try makeGraph()
+        try restored.schedule(Cue.rightNow.buffer(), coldBluetooth: true, volume: 1) { _ in }
+        try restored.startPlayer()
+        let restart = try render(restored, frames: 525 * 48)
+        precondition(restart[0].prefix(220 * 48).allSatisfy { $0 == 0 })
+        precondition(restart[1].max()! > 6 * restart[0].max()!)
+        restored.stop()
+    }
+
+    // Use Apple's WAV decoder for a sample-by-sample check of the exact bytes
+    // handed to the native player. Never start hardware output in the replay.
+    static func checkNative() throws {
+        func decode(_ data: Data, frames: Int) throws -> AVAudioPCMBuffer {
+            let player = try AVAudioPlayer(data: data, fileTypeHint: AVFileType.wav.rawValue)
+            precondition(player.numberOfChannels == 2)
+            precondition(abs(player.duration * 48000 - Double(frames)) < 1)
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).wav")
+            try data.write(to: url, options: .withoutOverwriting)
+            defer { try? FileManager.default.removeItem(at: url) }
+            let file = try AVAudioFile(forReading: url)
+            precondition(file.processingFormat.sampleRate == 48000 && file.length == frames)
+            let pcm = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(frames))!
+            try file.read(into: pcm)
+            precondition(pcm.frameLength == frames)
+            return pcm
+        }
+        let reference = try decode(HeadphoneWave.reference(), frames: 64800)
+        let left = reference.floatChannelData![0], right = reference.floatChannelData![1]
+        var cycles = 0
+        for frame in 0..<64800 {
+            precondition(left[frame] == right[frame] && abs(left[frame]) <= 0.125)
+            if frame < 12000 || frame >= 60000 { precondition(left[frame] == 0) }
+            if frame > 0 && left[frame - 1] <= 0 && left[frame] > 0 { cycles += 1 }
+        }
+        precondition(cycles == 600)
+        for cue in Cue.allCases {
+            let pcm = try cue.buffer()
+            let frames = Int(pcm.frameLength)
+            let decoded = try decode(HeadphoneWave.cue(pcm), frames: frames)
+            for channel in 0...1 {
+                for frame in 0..<frames {
+                    let delta = decoded.floatChannelData![channel][frame] - pcm.floatChannelData![channel][frame]
+                    precondition(abs(delta) < 1.0 / 32768)
+                }
+            }
+        }
+    }
+
     @MainActor static func main() throws {
         checkRecovery()
+        try checkNative()
+        try checkGraph()
         for cue in Cue.allCases {
             let buffer = try cue.buffer()
             let samples = buffer.floatChannelData!
@@ -187,6 +347,6 @@ struct SoundprintReplay {
         }
         let long = try SoundprintAudio.buffer(Array(repeating: walk.events[2], count: 100))
         precondition(long.frameLength == 20 * arrival.frameLength + 19 * 40 * 48)
-        print("Route recovery, call output, centered cue audio and stereo Soundprint replay passed")
+        print("Native cue and reference decoding, player/mixer output, route recovery, call cues and Soundprint passed")
     }
 }
