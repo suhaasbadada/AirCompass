@@ -1,0 +1,23 @@
+name: Check
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  ios:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: sh render.sh
+      - run: python3 tests/sound.py
+      - run: brew install xcodegen
+      - run: xcodegen generate
+      - run: xcodebuild -project AirCompass.xcodeproj -scheme AirCompass -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m pip install playwright
+      - run: python3 -m playwright install --with-deps chromium
+      - run: python3 tests/demo.py
