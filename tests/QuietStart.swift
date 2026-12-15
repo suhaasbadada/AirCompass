@@ -143,6 +143,16 @@ struct QuietStartTests {
         let destination = MKMapItem.forCurrentLocation()
         live.select(destination)
         live.preview([fast, quiet])
+        manager.accuracy = .reducedAccuracy
+        live.locationManagerDidChangeAuthorization(manager)
+        precondition(live.needsLocationSettings && live.phase == .preview && !manager.listening)
+        manager.accuracy = .fullAccuracy
+        manager.permission = .denied
+        live.locationManagerDidChangeAuthorization(manager)
+        precondition(live.needsLocationSettings && !manager.listening)
+        manager.permission = .authorizedAlways
+        live.locationManagerDidChangeAuthorization(manager)
+        precondition(!live.needsLocationSettings && !manager.listening)
         live.start()
         live.leaveForeground(background: true)
         precondition(live.pocketMode && manager.listening)
@@ -310,6 +320,42 @@ struct QuietStartTests {
                      "Two fresh endpoint fixes in one callback must confirm arrival")
         automatic.end()
 
+        // Fresh by age, but captured while navigation was suspended. Neither
+        // the whole batch nor a prior fix in a mixed batch may confirm arrival.
+        for shortcut in [true, false] {
+            signals.removeAll()
+            automatic.select(destination)
+            automatic.preview([option([start, point(40, 0)], seconds: 30)])
+            automatic.start()
+            feed(30, 0)
+            if shortcut { automatic.toggleShortcut() }
+            instant.addTimeInterval(4)
+            let queued = [fix(36, 0, age: 2), fix(39, 0, age: 1)]
+            if shortcut { automatic.toggleShortcut() }
+            else { automatic.locationManager(manager, didFailWithError: CLError(.locationUnknown)) }
+            automatic.locationManager(manager, didUpdateLocations: queued)
+            precondition(automatic.phase == .walking && signals.isEmpty, "Queued fixes crossed a guidance boundary")
+            instant.addTimeInterval(1)
+            automatic.locationManager(manager, didUpdateLocations: queued + [fix(39, 0)])
+            precondition(automatic.phase == .walking && signals.isEmpty, "Pre-recovery fix confirmed arrival")
+            feed(40, 0)
+            precondition(automatic.phase == .arrived && signals == [.arrival])
+            automatic.end()
+        }
+
+        // Thirty minutes without a cue must not suppress the first turn.
+        signals.removeAll()
+        automatic.select(destination)
+        automatic.preview([option([start, point(1840, 0), point(1840, 100)], seconds: 1940)])
+        automatic.start()
+        automatic.leaveForeground(background: true)
+        for meter in 1...1800 { feed(Double(meter), 0) }
+        precondition(signals.isEmpty && automatic.pocketMode && manager.listening)
+        for meter in 1801...1840 { feed(Double(meter), 0) }
+        precondition(signals == [.leftAhead, .leftNow])
+        automatic.end()
+        signals.removeAll()
+
         // The fastest candidate matches the new fix but ends at the wrong
         // place. Another matches the request position only, before we moved.
         let wrong = option([point(30, 40), point(30, 59)], seconds: 15)
@@ -328,7 +374,7 @@ struct QuietStartTests {
         answer.resume(returning: [wrong, outdated, current])
         await delayed.value
         precondition(automatic.route?.id == current.id, "Accepted a route to the wrong endpoint")
-        precondition(signals == [.arrival, .rightAhead])
+        precondition(signals == [.rightAhead])
         feed(30, 56)
         precondition(automatic.phase == .walking && automatic.remaining != nil)
         automatic.end()

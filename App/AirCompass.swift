@@ -107,6 +107,11 @@ final class CuePlayer: ObservableObject {
     private let session = AVAudioSession.sharedInstance()
     private var playback = CuePlaybackState()
     var playingPocketArrival: Bool { playback.playingPocketArrival }
+    var needsAudioCheck: Bool {
+        guard playback.servicesAvailable else { return true }
+        if case .unavailable = output.route.output(replay: false) { return true }
+        return false
+    }
     private var sessionActive = false
     private var graph: Graph?
 

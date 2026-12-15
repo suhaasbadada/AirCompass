@@ -140,6 +140,7 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
     private var tracker: RouteTracker? { route?.tracker }
     private var request: Task<Void, Never>?
     private var timeout: Task<Void, Never>?
+    // Earliest usable sample for this guidance mode; nil when GPS is stopped.
     private var listeningSince: Date?
 
     func search(_ query: String) {
@@ -207,6 +208,8 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
         cancelReroute()
         retryAfter = .distantPast
         tracker.breakContinuity()
+        // A queued batch can still be fresh but belong to the previous mode.
+        if listeningSince != nil { listeningSince = now() }
         matched = false
         takingShortcut.toggle()
         guidance = ""
@@ -224,6 +227,10 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
     }
 
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        if phase == .preview {
+            refreshPreviewAccess()
+            return
+        }
         guard manager.authorizationStatus != .notDetermined else {
             // A reset during GPS or directions invalidates the request. An
             // initial permission prompt has neither a listener nor a fix yet.
@@ -354,6 +361,9 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
         if code == .denied {
             locationDenied()
         } else if code == .locationUnknown || (phase == .walking && code == .network) {
+            // Only an explicit failure invalidates queued samples. A late
+            // watchdog can run just before a valid background batch arrives.
+            if phase == .walking { listeningSince = now() }
             loseFix()
         } else {
             fail("Location unavailable. \(error.localizedDescription)")
@@ -483,6 +493,23 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
         phase = .preview
         status = manualStart == nil ? "Check the route and headphones. Simulate indoors or start a live walk."
             : "Simulation only · Starting at \(manualStart?.name ?? "the chosen place"). No GPS needed."
+        refreshPreviewAccess()
+    }
+
+    // Live previews already used GPS for routing. Reading authorization here
+    // neither starts another fix nor prompts during a rehearsal.
+    private func refreshPreviewAccess() {
+        guard manualStart == nil, destination != nil, !practicing else { return }
+        let access = manager.authorizationStatus
+        needsLocationSettings = access == .denied || access == .restricted ||
+            (access != .notDetermined && manager.accuracyAuthorization != .fullAccuracy)
+        if needsLocationSettings {
+            status = "For live guidance, allow location while using AirCompass and turn on Precise Location. You can still simulate."
+        } else if access == .notDetermined {
+            status = "Start walk will ask for location access. Simulation needs no GPS."
+        } else {
+            status = "Location permission ready. Check your headphones before walking."
+        }
     }
 
     func chooseRoute(_ id: UUID) {
@@ -597,6 +624,7 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
         }
         stopListening()
         location = nil
+        needsLocationSettings = false
         simulation = replay
         replay.speed = startingSpeed
         beginRecording()
@@ -640,6 +668,7 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
         phase = .preview
         status = manualStart == nil ? "Simulation ended. Start a live walk or simulate again."
             : "Simulation ended. Choose a new destination to start a live walk."
+        refreshPreviewAccess()
     }
 
     func advanceSimulation(seconds: Double) {
