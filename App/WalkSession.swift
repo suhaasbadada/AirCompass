@@ -27,6 +27,7 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
     @Published private(set) var results: [MKMapItem] = []
     @Published private(set) var submittedQuery: String?
     @Published private(set) var takingShortcut = false
+    @Published private(set) var needsLocationSettings = false
     @Published private(set) var destination: MKMapItem?
     @Published private(set) var manualStart: MKMapItem?
     @Published private(set) var simulation: WalkSimulation?
@@ -149,6 +150,7 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
 
     func searchForStart() {
         guard phase == .origin || (waitingForStart && !replanning) else { return }
+        needsLocationSettings = false
         stopListening()
         phase = .idle
         status = "Search for a starting point for the simulation."
@@ -188,6 +190,10 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
     }
 
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        if manager.authorizationStatus != .denied && manager.authorizationStatus != .restricted &&
+            manager.accuracyAuthorization == .fullAccuracy {
+            needsLocationSettings = false
+        }
         if manager.authorizationStatus != .notDetermined { checkPermission() }
     }
 
@@ -200,9 +206,11 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
         }
         guard manager.authorizationStatus != .denied, manager.authorizationStatus != .restricted,
               manager.accuracyAuthorization == .fullAccuracy else {
-            fail("Enable While Using the App and Precise Location in Settings, or search for a simulation start.")
+            locationDenied()
             return
         }
+        needsLocationSettings = false
+        guard listeningSince == nil else { return }
         if (phase == .routing && location == nil) || phase == .walking {
             status = phase == .walking ? "Waiting for GPS accuracy of ±\(DistanceUnits.current.format(10)) or better…" : "Finding a starting point…"
             listeningSince = now()
@@ -218,29 +226,50 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
 
     private func armTimeout() {
         timeout?.cancel()
-        let seconds = phase == .routing ? 25 : 10
+        let seconds = phase == .routing ? 25 : 5
         timeout = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
             guard let self, !Task.isCancelled else { return }
             if phase == .routing {
                 fail("Couldn’t get an accurate starting point. Move into open sky and try again.")
             } else if phase == .walking {
-                cancelReroute()
-                guidance = ""
-                location = nil
-                status = "Location is stale. Cues are silent until GPS recovers."
+                loseFix()
             }
         }
+    }
+
+    private func locationDenied() {
+        needsLocationSettings = true
+        let message = "Allow location while using AirCompass and turn on Precise Location. Then try again."
+        if phase == .walking {
+            pause()
+            status = message
+        } else {
+            fail(message)
+        }
+    }
+
+    private func loseFix() {
+        cancelReroute()
+        tracker?.breakContinuity()
+        guidance = ""
+        location = nil
+        status = "Waiting for fresh GPS. Cues resume automatically when the route is clear."
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         guard let listeningSince, let fix = locations.last, fix.timestamp >= listeningSince else { return }
         if phase == .routing, let destination {
-            guard fix.isFresh(), fix.horizontalAccuracy <= 30 else { return }
+            guard fix.isFresh(at: now()), fix.horizontalAccuracy <= 30 else { return }
             stopListening()
             location = fix
             calculateRoute(from: Self.startItem(fix), to: destination)
         } else if phase == .walking, let tracker {
+            if let location, fix.timestamp <= location.timestamp { return }
+            guard fix.isFresh(at: now()) else {
+                if location?.isFresh(at: now()) != true { loseFix() }
+                return
+            }
             let before = tracker.progressMeters
             guard let progress = tracker.update(fix, at: now(), shortcut: takingShortcut) else { return }
             location = fix
@@ -264,11 +293,11 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
 
     func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
         guard listeningSince != nil else { return }
-        if (error as? CLError)?.code == .locationUnknown {
-            cancelReroute()
-            tracker?.breakContinuity()
-            guidance = ""
-            status = "Waiting for GPS. Cues are silent."
+        let code = (error as? CLError)?.code
+        if code == .denied {
+            locationDenied()
+        } else if code == .locationUnknown || (phase == .walking && code == .network) {
+            loseFix()
         } else {
             fail("Location unavailable. \(error.localizedDescription)")
         }
@@ -395,6 +424,7 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
     }
 
     func end() {
+        needsLocationSettings = false
         finishRecording(completed: false)
         submittedQuery = nil
         request?.cancel()

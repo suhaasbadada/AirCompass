@@ -11,6 +11,7 @@ struct WalkView: View {
     @AppStorage("pocketMode") private var pocketMode = false
     @EnvironmentObject private var audio: CuePlayer
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openURL) private var openURL
     @State private var query = ""
     @State private var camera: MapCameraPosition = .automatic
     @FocusState private var editing: Bool
@@ -69,6 +70,12 @@ struct WalkView: View {
                             ProgressView().accessibilityHidden(true)
                         }
                         Text(session.status)
+                    }
+                }
+                if session.needsLocationSettings, let settings = URL(string: UIApplication.openSettingsURLString) {
+                    Button { openURL(settings) } label: {
+                        Label("Open location settings", systemImage: "gearshape")
+                            .frame(minHeight: 44)
                     }
                 }
                 if session.phase == .idle {

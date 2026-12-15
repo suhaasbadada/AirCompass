@@ -3,7 +3,8 @@ import MapKit
 
 private final class TestLocationManager: CLLocationManager {
     private(set) var listening = false
-    override var authorizationStatus: CLAuthorizationStatus { .authorizedAlways }
+    var permission: CLAuthorizationStatus = .authorizedAlways
+    override var authorizationStatus: CLAuthorizationStatus { permission }
     override var accuracyAuthorization: CLAccuracyAuthorization { .fullAccuracy }
     override func startUpdatingLocation() { listening = true }
     override func stopUpdatingLocation() { listening = false }
@@ -169,6 +170,20 @@ struct QuietStartTests {
         automatic.preview([original])
         automatic.start()
         automatic.leaveForeground(background: true)
+        feed(12, 0)
+        precondition(!automatic.guidance.isEmpty)
+        automatic.locationManager(manager, didFailWithError: CLError(.locationUnknown))
+        precondition(automatic.location == nil && automatic.guidance.isEmpty && manager.listening)
+        feed(14, 0)
+        precondition(!automatic.guidance.isEmpty)
+        manager.permission = .denied
+        automatic.locationManagerDidChangeAuthorization(manager)
+        precondition(automatic.needsLocationSettings && automatic.phase == .paused && !manager.listening)
+        manager.permission = .authorizedAlways
+        automatic.locationManagerDidChangeAuthorization(manager)
+        precondition(!automatic.needsLocationSettings && automatic.phase == .paused)
+        automatic.start()
+        precondition(manager.listening && automatic.route?.id == original.id)
         feed(20, 0)
         for _ in 0..<8 { feed(30, 40, accuracy: 25) }
         feed(30, 40)
