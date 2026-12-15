@@ -68,6 +68,12 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
     }
 
     var isGuiding: Bool { phase == .walking || simulation?.state == .playing }
+    var pocketMode: Bool { phase == .walking && preferences.bool(forKey: "pocketMode") }
+
+    func leaveForeground(background: Bool) {
+        guard !pocketMode else { return }
+        if background { leaveScreen() } else { pause() }
+    }
     var choosingStart: Bool { destination != nil && (phase == .idle || phase == .searching) }
     var waitingForStart: Bool { phase == .routing && manualStart == nil && location == nil }
 
@@ -154,6 +160,11 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
         if (phase == .routing && location == nil) || phase == .walking {
             status = phase == .walking ? "Waiting for GPS accuracy of ±\(DistanceUnits.current.format(10)) or better…" : "Finding a starting point…"
             listeningSince = Date()
+            #if os(iOS)
+            manager.showsBackgroundLocationIndicator = pocketMode
+            manager.allowsBackgroundLocationUpdates = pocketMode
+            manager.pausesLocationUpdatesAutomatically = !pocketMode
+            #endif
             manager.startUpdatingLocation()
             armTimeout()
         }
@@ -294,6 +305,10 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
         if listeningSince != nil {
             listeningSince = nil
             manager.stopUpdatingLocation()
+            #if os(iOS)
+            manager.allowsBackgroundLocationUpdates = false
+            manager.showsBackgroundLocationIndicator = false
+            #endif
         }
         timeout?.cancel()
         timeout = nil

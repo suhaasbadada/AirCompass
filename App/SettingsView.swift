@@ -34,6 +34,7 @@ struct SettingsView: View {
     @AppStorage("appearance") private var appearance = Appearance.system
     @AppStorage("distanceUnits") private var units = DistanceUnits.metric
     @AppStorage("keepAwake") private var keepAwake = true
+    @AppStorage("pocketMode") private var pocketMode = false
 
     var body: some View {
         NavigationStack {
@@ -64,6 +65,7 @@ struct SettingsView: View {
                     Text("Adjusts AirCompass cues and replays without changing your music volume.")
                 }
                 Section {
+                    Toggle("Pocket mode", isOn: $pocketMode)
                     Toggle("Keep screen awake", isOn: $keepAwake)
                     Picker("Default simulation speed", selection: $speed) {
                         ForEach([1, 2, 5, 10], id: \.self) { Text("\($0)×").tag($0) }
@@ -71,7 +73,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Walking & simulation")
                 } footer: {
-                    Text("Only while guidance is active. Locking your phone or leaving Walk pauses guidance.")
+                    Text("Pocket mode keeps live GPS and cues active when locked or using another app. Switching tabs pauses guidance. Simulations always pause on lock.")
                 }
                 Section {
                     Toggle("Save walks", isOn: $saveWalks)

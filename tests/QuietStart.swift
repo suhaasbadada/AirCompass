@@ -54,7 +54,8 @@ struct QuietStartTests {
         precondition(session.route?.id == quiet.id && session.isGuiding)
         session.setSpeed(10)
         session.advanceSimulation(seconds: 2)
-        session.leaveScreen()
+        preferences.set(true, forKey: "pocketMode")
+        session.leaveForeground(background: true)
         session.advanceSimulation(seconds: 500)
         precondition(!session.isGuiding && history.records.isEmpty)
         session.resumeSimulation()
@@ -65,6 +66,16 @@ struct QuietStartTests {
         session.endSimulation()
         precondition(session.phase == .preview && history.records.count == 1)
         let saved = history.records[0]
+        var unlocked = false
+        let protectedDirectory = directory.appendingPathComponent("protected")
+        let protectedHistory = WalkHistory(directory: protectedDirectory, canAccessArchive: { unlocked })
+        protectedHistory.add(saved)
+        protectedHistory.flushPending()
+        precondition(!FileManager.default.fileExists(atPath: protectedDirectory.path))
+        unlocked = true
+        protectedHistory.flushPending()
+        protectedHistory.flushPending()
+        precondition(WalkHistory(directory: protectedDirectory).records == [saved])
         precondition(saved.completed && saved.isSimulation && saved.events.map(\.cue) == triggered)
         precondition((137...141).contains(saved.activeDuration) && saved.progressMeters > 192)
 

@@ -7,13 +7,20 @@ import UIKit
 struct AirCompass: App {
     @AppStorage("appearance") private var appearance = Appearance.system
     @StateObject private var audio = CuePlayer()
-    @StateObject private var history = WalkHistory()
+    @StateObject private var history: WalkHistory
+    @StateObject private var walk: WalkSession
     @Environment(\.scenePhase) private var phase
+
+    init() {
+        let history = WalkHistory()
+        _history = StateObject(wrappedValue: history)
+        _walk = StateObject(wrappedValue: WalkSession(history: history))
+    }
 
     var body: some Scene {
         WindowGroup {
             TabView {
-                WalkView(history: history).tabItem { Label("Walk", systemImage: "figure.walk") }
+                WalkView(session: walk).tabItem { Label("Walk", systemImage: "figure.walk") }
                 SoundLab().tabItem { Label("Sound check", systemImage: "headphones") }
                 HistoryView().tabItem { Label("History", systemImage: "waveform") }
                 SettingsView().tabItem { Label("Settings", systemImage: "gearshape") }
@@ -21,8 +28,22 @@ struct AirCompass: App {
             .environmentObject(audio)
             .environmentObject(history)
             .preferredColorScheme(appearance.scheme)
+            .onReceive(walk.cues) { cue in
+                // Arrival stops location updates before publishing the last cue.
+                if phase == .active || walk.pocketMode || walk.phase == .arrived {
+                    audio.play(cue, enqueue: walk.simulation != nil)
+                }
+            }
             .onChange(of: phase) { _, state in
-                if state != .active { audio.stop("Audio paused.") }
+                if state == .active {
+                    history.flushPending()
+                } else {
+                    if !walk.pocketMode { audio.stop("Audio paused.") }
+                    walk.leaveForeground(background: state == .background)
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
+                history.flushPending()
             }
             .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)
                 .receive(on: RunLoop.main)) { _ in

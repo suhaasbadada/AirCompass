@@ -7,7 +7,8 @@ import UIKit
 struct WalkView: View {
     @AppStorage("distanceUnits") private var units = DistanceUnits.metric
     @AppStorage("keepAwake") private var keepAwake = true
-    @StateObject private var session: WalkSession
+    @ObservedObject var session: WalkSession
+    @AppStorage("pocketMode") private var pocketMode = false
     @EnvironmentObject private var audio: CuePlayer
     @Environment(\.scenePhase) private var scenePhase
     @State private var query = ""
@@ -16,10 +17,6 @@ struct WalkView: View {
 
     private let blue = Color(red: 0.46, green: 0.79, blue: 1)
     private let orange = Color(red: 1, green: 0.67, blue: 0.46)
-
-    init(history: WalkHistory) {
-        _session = StateObject(wrappedValue: WalkSession(history: history))
-    }
 
     private var planning: Bool { session.phase == .idle || session.phase == .searching }
     private var home: Bool { planning && !session.choosingStart }
@@ -100,9 +97,6 @@ struct WalkView: View {
         .scrollDismissesKeyboard(.interactively)
         .background(Color.walkBackground.ignoresSafeArea())
         .onAppear { audio.checkOutput() }
-        .onReceive(session.cues) { cue in
-            if scenePhase == .active { audio.play(cue, enqueue: session.simulation != nil) }
-        }
         .task(id: scenePhase == .active && session.simulation?.state == .playing) {
             guard scenePhase == .active, session.simulation?.state == .playing else { return }
             var last = ProcessInfo.processInfo.systemUptime
@@ -128,10 +122,6 @@ struct WalkView: View {
             if current == .preview || current == .origin || (current == .idle && session.submittedQuery == nil) {
                 query = ""
             }
-        }
-        .onChange(of: scenePhase) { _, state in
-            if state == .inactive { session.pause() }
-            if state == .background { session.leaveScreen() }
         }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
@@ -270,6 +260,10 @@ struct WalkView: View {
         case .preview:
             quietStart
             if session.manualStart == nil {
+                Toggle("Pocket mode", isOn: $pocketMode)
+                Text(pocketMode ? "Keep GPS and turn sounds active when locked or using another app. Pause or end to stop."
+                     : "Locking your phone or switching apps pauses this walk.")
+                    .font(.footnote).foregroundStyle(.secondary)
                 action("Start walk", "figure.walk", blue, session.start)
             }
             action("Simulate Walk", "play.circle.fill", orange, session.simulate)
@@ -277,6 +271,10 @@ struct WalkView: View {
         case .simulation:
             if let walk = session.simulation { simulationControls(walk) }
         case .walking, .paused:
+            if session.pocketMode {
+                Label("Pocket mode · GPS stays on when locked", systemImage: "lock.fill")
+                    .font(.subheadline).foregroundStyle(Color.leftInk)
+            }
             let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout())
             layout {
                 if session.phase == .walking {

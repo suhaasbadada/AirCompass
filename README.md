@@ -1,6 +1,6 @@
 # AirCompass · Hear your next turn
 
-**An AirPods-first walking prototype for iPhone.** Search for a place, preview a walking route and hear short left or right cues as you approach a turn. The app runs in the foreground. Try all seven sounds in the browser.
+**An AirPods-first walking prototype for iPhone.** Search for a place, preview a walking route and hear short left or right cues as you approach a turn. Try all seven sounds in the browser. Experimental Pocket mode lets a live walk request guidance with the screen locked.
 
 **[Listen to the 8-second stereo demo](aircompass-demo.mp3)** · [Try the interactive sound check](#try-it-in-a-browser) · [Build for iPhone](#build-for-iphone) · [Share feedback](https://github.com/suhaasbadada/AirCompass/issues/new)
 
@@ -69,17 +69,23 @@ Rust locates the first planned cue window on the route. AirCompass scales that d
 1. Start stationary with **AirPods 5**. Confirm the selected stereo output and try all seven buttons in **Sound check**, first in quiet and then over a podcast. Bluetooth output profiles can also represent speakers.
 2. In **Walk**, search for a nearby place, choose a result, tap **Use my location** and allow **While Using the App** with **Precise Location**. Check the route, total distance and estimated time. A failed search, unavailable GPS or missing walking route should show a message rather than a substitute route.
 3. Tap **Start walk** on a familiar path. Look for distance to the next turn, location accuracy and headphone status. Live cues require estimated accuracy of ±10 m or better and a clear match to the route. Try open sky if the estimate is poor. Don’t rely on the prototype to cross streets.
-4. Try **Pause → Resume**, switching tabs, locking the screen and disconnecting headphones. Leaving the walk pauses tracking; resume explicitly. Without stereo output, check that the app reports the problem rather than playing through the phone. **End walk** clears the route.
+4. Try **Pause → Resume**, switching tabs and disconnecting headphones. Switching tabs pauses tracking; resume explicitly. Without stereo output, check that the app reports the problem rather than playing through the phone. **End walk** clears the route.
+
+### Pocket mode · experimental
+
+Turn on **Pocket mode** in the live route preview or Settings before starting. Start the walk in the foreground. iOS can then keep sending location updates while locked or in another app, with a visible system location indicator. Pause, end, arrival or leaving the Walk tab stops tracking. Simulations and sound previews remain foreground-only.
+
+To test on a familiar route, confirm a good GPS fix, play music, then lock the phone well before a turn. Check for the advance cue and double tap, unlock to check progress, and pause to verify the location indicator clears. Repeat with Pocket mode off to confirm locking pauses guidance. Real-device locked audio, interruptions and calls still need field verification. iOS may suspend the app; force-quitting ends guidance.
 
 ### Settings
 
 - Choose System, Light or Dark and km/m or mi/ft. Distances change across guidance, previews, simulations and history. GPS thresholds and route matching still use meters.
 - Adjust cue and replay volume from 10–100% and preview a left turn through stereo headphones. This leaves system and music volume alone.
 - Set the starting speed for new and restarted simulations (1×, 2×, 5× or 10×). The in-walk picker changes only the current run.
-- The screen stays awake by default during active foreground guidance or simulation. Turn off **Keep screen awake** to allow automatic sleep. Locking the phone, switching apps or leaving Walk pauses guidance; resume explicitly.
+- The screen stays awake by default during active foreground guidance or simulation. Turn off **Keep screen awake** to allow automatic sleep. With Pocket mode off (the default), locking the phone or switching apps pauses guidance.
 - Save walks and rehearsals independently. Saving must be enabled at both start and finish. Turning saving off preserves earlier entries; delete them in History.
 
-Location is requested only for **Use my location**. Search, map display and walking directions use Apple Maps services, including the route endpoints. The app requests neither background location nor microphone access.
+Location is requested only for **Use my location**. Search, map display and walking directions use Apple Maps services, including the route endpoints. Pocket mode uses the existing **While Using** permission, not Always access. No microphone access is requested. If the history file is locked at arrival, the record stays in memory until unlock; terminating the app before unlock can lose that entry.
 
 ## Your walk has a Soundprint
 

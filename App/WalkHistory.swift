@@ -1,5 +1,8 @@
 import Combine
 import Foundation
+#if os(iOS)
+import UIKit
+#endif
 
 struct WalkEvent: Codable, Equatable {
     let cue: Cue
@@ -115,21 +118,42 @@ final class WalkHistory: ObservableObject {
     private enum ArchiveError: Error { case unsupportedVersion, invalidRecords, tooLarge }
 
     private let directory: URL
+    private let canAccessArchive: () -> Bool
+    private var pending: [WalkRecord] = []
     private var file: URL { directory.appendingPathComponent("walks.json") }
     private static let byteLimit = 1_048_576
     private static let walkLimit = 50
     private static let simulationLimit = 20
 
     convenience init() {
-        self.init(directory: URL.applicationSupportDirectory.appendingPathComponent("WalkHistory"))
+        self.init(directory: URL.applicationSupportDirectory.appendingPathComponent("WalkHistory")) {
+            #if os(iOS)
+            UIApplication.shared.isProtectedDataAvailable
+            #else
+            true
+            #endif
+        }
     }
 
-    init(directory: URL) {
+    init(directory: URL, canAccessArchive: @escaping () -> Bool = { true }) {
         self.directory = directory
+        self.canAccessArchive = canAccessArchive
         update()
     }
 
+    func flushPending() {
+        guard canAccessArchive(), !pending.isEmpty else { return }
+        let queued = pending
+        pending.removeAll()
+        for record in queued { add(record) }
+    }
+
     func add(_ record: WalkRecord) {
+        // An arrival can occur while complete file protection is active.
+        guard canAccessArchive() else {
+            pending.append(record)
+            return
+        }
         update { walks in
             guard !walks.contains(where: { $0.id == record.id }) else { return }
             walks.insert(record, at: 0)

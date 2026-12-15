@@ -22,6 +22,7 @@ targets:
         OTHER_LDFLAGS: '$(inherited) "$(DERIVED_FILE_DIR)/libaircompass_core.a"'
         PRODUCT_BUNDLE_IDENTIFIER: com.suhaasbadada.AirCompass
         GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_FILE: Info.plist
         INFOPLIST_KEY_NSLocationWhenInUseUsageDescription: "AirCompass uses your position to preview a walking route and play turn cues while you walk."
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
