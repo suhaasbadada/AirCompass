@@ -5,14 +5,36 @@ import UIKit
 
 @main
 struct AirCompass: App {
+    @StateObject private var audio = CuePlayer()
+    @Environment(\.scenePhase) private var phase
+
     var body: some Scene {
-        WindowGroup { SoundLab() }
+        WindowGroup {
+            TabView {
+                WalkView().tabItem { Label("Walk", systemImage: "figure.walk") }
+                SoundLab().tabItem { Label("Sound check", systemImage: "headphones") }
+            }
+            .environmentObject(audio)
+            .preferredColorScheme(.dark)
+            .onChange(of: phase) { _, state in
+                if state != .active { audio.stop("Audio paused.") }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { _ in
+                audio.stop("Audio interrupted. Check your headphones.")
+            }
+            .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)) { event in
+                let reason = event.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+                if reason != AVAudioSession.RouteChangeReason.categoryChange.rawValue {
+                    audio.stop("Output changed. Check your headphones.")
+                }
+            }
+        }
     }
 }
 
 @MainActor
 final class CuePlayer: ObservableObject {
-    @Published var status = "Connect your AirPods, then choose a cue."
+    @Published var status = "Connect stereo headphones and try Sound check."
     private let session = AVAudioSession.sharedInstance()
     private let engine = AVAudioEngine()
     private let player = AVAudioPlayerNode()
@@ -31,6 +53,20 @@ final class CuePlayer: ObservableObject {
         status = message
     }
 
+    func checkOutput() {
+        let outputs = session.currentRoute.outputs
+        guard outputs.count == 1, let output = outputs.first,
+              Self.supports(output), !UIAccessibility.isMonoAudioEnabled else {
+            status = "Select stereo headphones and turn off Mono Audio for cues."
+            return
+        }
+        status = "Output: \(output.portName). Verify stereo in Sound check."
+    }
+
+    private static func supports(_ output: AVAudioSessionPortDescription) -> Bool {
+        [.bluetoothA2DP, .bluetoothLE, .headphones].contains(output.portType)
+    }
+
     func play(_ side: Side, now: Bool) {
         generation += 1
         let request = generation
@@ -39,8 +75,7 @@ final class CuePlayer: ObservableObject {
             try session.setCategory(.playback, mode: .default, options: .mixWithOthers)
             try session.setActive(true)
             let outputs = session.currentRoute.outputs
-            guard outputs.count == 1, let output = outputs.first,
-                  [.bluetoothA2DP, .bluetoothLE, .headphones].contains(output.portType),
+            guard outputs.count == 1, let output = outputs.first, Self.supports(output),
                   session.outputNumberOfChannels >= 2, !UIAccessibility.isMonoAudioEnabled else {
                 stop("Select stereo headphones and check your audio settings.")
                 return
@@ -66,10 +101,9 @@ final class CuePlayer: ObservableObject {
 }
 
 struct SoundLab: View {
-    @StateObject private var audio = CuePlayer()
+    @EnvironmentObject private var audio: CuePlayer
     @State private var side = Side.left
     @State private var now = false
-    @Environment(\.scenePhase) private var phase
 
     private func tint(_ side: Side) -> Color {
         side == .left ? Color(red: 0.46, green: 0.79, blue: 1) : Color(red: 1, green: 0.67, blue: 0.46)
@@ -110,18 +144,7 @@ struct SoundLab: View {
             }.multilineTextAlignment(.center).padding(24)
         }
         .background(Color(red: 0.063, green: 0.094, blue: 0.176).ignoresSafeArea())
-        .preferredColorScheme(.dark)
-        .onChange(of: phase) { _, state in
-            if state != .active { audio.stop("Paused. Tap a cue to resume.") }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { _ in
-            audio.stop("Audio interrupted. Tap a cue to retry.")
-        }
-        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)) { event in
-            let reason = event.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
-            if reason != AVAudioSession.RouteChangeReason.categoryChange.rawValue {
-                audio.stop("Output changed. Check your headphones and retry.")
-            }
-        }
+        .onAppear { audio.checkOutput() }
+        .onDisappear { audio.stop("Sound check stopped.") }
     }
 }

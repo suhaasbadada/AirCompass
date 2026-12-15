@@ -1,4 +1,5 @@
-#pragma once
+#ifndef AIRCOMPASS_CORE_H
+#define AIRCOMPASS_CORE_H
 #include <stdint.h>
 #include "AirCompassRoute.h"
 
@@ -13,3 +14,5 @@ uint32_t aircompass_frames(uint32_t now);
 // without writing on invalid arguments or insufficient capacity.
 uint32_t aircompass_render(uint32_t side, uint32_t now, float *left, float *right,
                            uint32_t capacity);
+
+#endif

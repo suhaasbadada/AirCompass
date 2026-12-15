@@ -1,6 +1,6 @@
 # AirCompass · Hear your next turn
 
-**AirPods-first walking navigation for iPhone, in development.** AirCompass explores a simple question: can a short sound tell you which way to turn without interrupting a conversation or making you check a map?
+**An AirPods-first walking prototype for iPhone.** Search for a place, preview a walking route and hear short left or right cues as you approach a turn. The app runs in the foreground. The browser demo plays just the four sounds.
 
 **[Listen to the 8-second stereo demo](https://raw.githubusercontent.com/suhaasbadada/AirCompass/main/aircompass-demo.mp3)** · [Try the interactive sound check](#try-it-in-a-browser) · [Build for iPhone](#build-for-iphone) · [Share feedback](https://github.com/suhaasbadada/AirCompass/issues/new)
 
@@ -27,9 +27,7 @@ Ask someone to tap the four buttons in a random order while you look away. Can y
 
 ## Build for iPhone
 
-The SwiftUI app is a **foreground audio lab**. A dependency-free Rust core synthesizes the 48 kHz stereo cues directly into Swift-owned buffers through a bounded C interface. Swift handles the UI, audio session and playback with AVFoundation. Select your headphones first: Bluetooth audio profiles can also represent speakers. Test while stationary.
-
-On a Mac with full Xcode, Homebrew and [Rust via rustup](https://rustup.rs/) (current stable):
+Use a Mac with Xcode 16 or newer that supports your iPhone’s iOS version (iOS 17+), Homebrew and [Rust via rustup](https://rustup.rs/) (current stable). Open Xcode once to finish setup. In a fresh clone, use the branch containing the prototype if reviewing a pull request.
 
 ```sh
 git clone https://github.com/suhaasbadada/AirCompass.git
@@ -40,22 +38,38 @@ xcodegen generate
 open AirCompass.xcodeproj
 ```
 
-Xcode builds the matching Rust static library for the iPhone or simulator automatically. Regenerate the project after changing `project.yml` or adding Swift files. Select your signing team and a unique bundle identifier in Xcode, then run on an iPhone with iOS 17 or later. Start with AirPods 5, a stereo output and no background audio. Try all four cues, then repeat with music or a podcast. The lab pauses when it leaves the foreground. It does not request microphone, motion or location access.
+Xcode builds the matching Rust library automatically. Regenerate the project after changing `project.yml` or adding Swift files. This also resets signing choices made in the generated project.
 
-## Where this is going
+### Install with a free Personal Team
 
-1. **Audio coexistence.** Test media, calls, interruptions and output changes on real devices. Session activation alone doesn't prove a cue was audible or private.
-2. **Spatial audio.** Compare ordinary stereo with calibrated AirPods head tracking. A turn signal in your left ear is different from a sound that stays anchored to a street as you look around.
-3. **Walking routes.** Import a destination shared from Apple Maps or Google Maps, confirm a new MapKit walking route and recover from missed turns. No access to another app's active route is assumed.
-4. **Pocket mode.** Validate locked-screen reliability, battery use and more headphones before expanding support.
+1. Add your Apple Account in **Xcode → Settings → Accounts**. Connect the unlocked iPhone, trust the Mac and enable **Settings → Privacy & Security → Developer Mode** on the phone if prompted.
+2. In the **AirCompass** target’s **Signing & Capabilities**, leave automatic signing enabled, select your **Personal Team** and choose a unique bundle identifier such as `com.yourname.AirCompass`. No paid capabilities or API keys are required.
+3. Select the phone as the run destination and press **⌘R**. If prompted, trust the developer under **General → VPN & Device Management**. Run again from Xcode when free provisioning expires (typically seven days).
 
-These are experiments, not shipped navigation features. There is no App Store release yet.
+### Test a walk
 
-## Reproduce the sound check
+1. Start stationary with **AirPods 5**. Confirm the selected stereo output and try all four buttons in **Sound check**, first in quiet and then over a podcast. Bluetooth output profiles can also represent speakers.
+2. In **Walk**, search for a nearby place, choose a result and allow **While Using the App** with **Precise Location**. Check the route, total distance and estimated time. A failed search, unavailable GPS or missing walking route should show a message rather than a substitute route.
+3. Tap **Start walk** on a familiar path. Keep the screen open. Look for distance to the next turn, location accuracy and headphone status. Compare the cues with the actual path. Don’t rely on the prototype to cross streets.
+4. Try **Pause → Resume**, switching tabs, locking the screen and disconnecting headphones. Leaving the walk pauses tracking; resume explicitly. Without stereo output, check that the app reports the problem rather than playing through the phone. **End walk** clears the route.
 
-Run `cargo test --locked --manifest-path Core/Cargo.toml` on any Rust host to check pitch, panning, timing and buffer boundaries. On macOS with the Command Line Tools and Rust, render the same Rust/Swift buffers used by the iPhone app:
+Location is requested after selecting a destination. Search, map display and walking directions use Apple Maps services, including the route endpoints. The app keeps progress in memory, doesn’t record a location history and requests neither background location nor microphone access.
+
+## How it works
+
+- [`App/`](App) contains SwiftUI, MapKit search and directions, Core Location and AVFoundation playback. Swift filters stale and out-of-order fixes. It requests audio mixing and checks the route before each cue.
+- [`Core/`](Core) is a dependency-free Rust library. It projects fixes onto the walking polyline, estimates turns from changes in heading and synthesizes 48 kHz stereo into Swift-owned buffers through a [bounded C interface](Core/include/AirCompassCore.h).
+- Each turn can trigger one **ahead** cue within 30 m and one **now** cue within 8 m. Uncertain or off-route positions suppress audio. Accuracy worse than 10 m pauses guidance. Two reliable fixes near the endpoint indicate arrival.
+
+This is experimental. Closely spaced turns, overlapping paths, curves and GPS drift can produce missed or incorrect cues. It doesn’t reroute automatically: end the walk and plan again. Actual timing and audio coexistence still need field testing.
+
+## Run the checks
+
+Run `cargo test --locked --manifest-path Core/Cargo.toml` on a Rust host for audio, boundary checks and synthetic walks covering drift, missed turns, re-entry and arrival. On macOS with the Command Line Tools and Rust, exercise the Swift bridge, replay synthetic locations without GPS and render the same cue buffers used by the phone:
 
 ```sh
+sh Tools/build-mac.sh App/RouteTracker.swift tests/WalkReplay.swift -o .build/replay
+.build/replay
 sh render.sh
 python3 tests/sound.py
 open AirCompass.wav
