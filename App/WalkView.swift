@@ -335,6 +335,9 @@ struct WalkView: View {
             Button("Change destination", action: session.end)
         case .preview:
             quietStart
+            if let route = session.route {
+                OpeningSounds(route: route).id(route.id)
+            }
             if session.manualStart == nil {
                 Toggle("Pocket mode", isOn: $pocketMode)
                 Text(pocketMode ? "Keep GPS and turn sounds active when locked or using another app. Pause or end to stop."
@@ -552,6 +555,51 @@ struct WalkView: View {
                 Text("Location accuracy: ±\(units.format(location.horizontalAccuracy, accuracy: true))")
                     .font(.subheadline).foregroundStyle(.secondary)
             }
+        }
+    }
+}
+
+private struct OpeningSounds: View {
+    let route: WalkingRoute
+    @EnvironmentObject private var audio: CuePlayer
+    @State private var excerpt: [WalkEvent] = []
+
+    private var playing: Bool { audio.playingSoundprint == route.id }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if !excerpt.isEmpty {
+                Button {
+                    if playing { audio.stop("Preview stopped.") }
+                    else { audio.playExcerpt(excerpt, id: route.id) }
+                } label: {
+                    HStack(spacing: 10) {
+                        Label(playing ? "Stop preview" : "Listen ahead",
+                              systemImage: playing ? "stop.circle.fill" : "waveform.circle.fill")
+                            .font(.headline)
+                        Spacer()
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 6) {
+                                ForEach(excerpt.indices, id: \.self) { i in
+                                    Image(systemName: excerpt[i].cue.symbol).font(.footnote)
+                                }
+                            }
+                            Image(systemName: "waveform")
+                        }.accessibilityHidden(true)
+                    }
+                    .frame(minHeight: 44)
+                }
+                .accessibilityHint(excerpt.map { $0.cue.name }.joined(separator: ", "))
+                Text("Opening cues with the quiet stretches shortened.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        .task {
+            let sounds = await route.openingSounds()
+            if !Task.isCancelled { excerpt = sounds }
+        }
+        .onDisappear {
+            if playing { audio.stop("Preview stopped.") }
         }
     }
 }

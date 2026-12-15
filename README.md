@@ -65,6 +65,8 @@ Want to hear the end of a podcast before the first turn? The preview estimates *
 
 Rust locates the first planned cue window on the route. AirCompass scales that distance by Apple Maps’ estimated walking pace. On a straight route the first signal may be arrival. Overlapping paths can prevent an estimate. Quiet Start never mutes guidance: walking speed, GPS quality and unplanned warnings can change the timing.
 
+**Listen ahead** plays up to six predicted opening cues on stereo headphones with quiet gaps shortened. It uses a separate simulated walker, not live GPS, and never creates a History entry or consumes real guidance. It looks up to ten walking minutes ahead, less on dense routes. The control appears only when the preview finds cues. Pick another route to hear its opening instead. Use **Simulate Walk** for the full rehearsal.
+
 ### Simulate a walk indoors
 
 1. In **Walk**, search for a destination and select it. Choose **Search for a start** and pick a starting place. Apple Maps supplies a real walking route between the two places without a GPS fix. If you're already waiting for GPS, tap **Search for a start instead**.

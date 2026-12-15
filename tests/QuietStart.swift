@@ -49,6 +49,14 @@ struct QuietStartTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let history = WalkHistory(directory: directory)
         let trialHistory = WalkHistory(directory: directory.appendingPathComponent("practice"))
+        let sample = WalkingRoute.practice()!
+        let excerpt = await sample.openingSounds()
+        precondition(excerpt.map(\.cue) == [.leftAhead, .leftNow, .rightAhead, .rightNow, .arrival])
+        precondition(sample.tracker.progressMeters == 0)
+        let canceled = Task { @MainActor in await sample.openingSounds() }
+        canceled.cancel()
+        let canceledEvents = await canceled.value
+        precondition(canceledEvents.isEmpty)
         let trial = WalkSession(history: trialHistory, makeManager: { fatalError("Practice requested GPS") },
                                 directions: { _, _ in fatalError("Practice requested directions") })
         var heard: [Cue] = []
