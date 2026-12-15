@@ -24,6 +24,12 @@ The sound check uses **stereo panning**, not head tracking. The pitch reinforces
 
 The double taps start 150 ms apart. The last three sounds play equally in both ears. The arrival chime layers three notes over 410 ms. Straight walking stays quiet.
 
+### During a call
+
+Select your headphones as the call output. In **Sound check**, compare **Left ahead** and **Right ahead**. When iOS switches to Bluetooth hands-free audio, both ears get the same note: **low = left, high = right**. One pulse still means ahead and two mean turn now. The app requests short, mixable navigation prompts without microphone access, ducking or switching your call output. Stereo Soundprint replay is unavailable on the hands-free route.
+
+iOS and the calling app control whether prompts can play. If blocked, AirCompass displays the cue and reason and requests a brief tap on the phone in the foreground. The tap only signals that you should check the screen. Future cues try again; missed cues are not replayed. Actual call mixing needs device verification.
+
 ## Try it in a browser
 
 [Download the project ZIP](https://github.com/suhaasbadada/AirCompass/archive/refs/heads/main.zip), unzip it and open `index.html`. No server, account, microphone or location permission required. The page synthesizes each cue locally with the Web Audio API.
@@ -69,7 +75,7 @@ Rust locates the first planned cue window on the route. AirCompass scales that d
 1. Start stationary with **AirPods 5**. Confirm the selected stereo output and try all seven buttons in **Sound check**, first in quiet and then over a podcast. Bluetooth output profiles can also represent speakers.
 2. In **Walk**, search for a nearby place, choose a result, tap **Use my location** and allow **While Using the App** with **Precise Location**. Check the route, total distance and estimated time. A failed search, unavailable GPS or missing walking route should show a message rather than a substitute route.
 3. Tap **Start walk** on a familiar path. Look for distance to the next turn, location accuracy and headphone status. Live cues require estimated accuracy of ±10 m or better and a clear match to the route. Try open sky if the estimate is poor. Don’t rely on the prototype to cross streets.
-4. Try **Pause → Resume**, switching tabs and disconnecting headphones. Switching tabs pauses tracking; resume explicitly. Without stereo output, check that the app reports the problem rather than playing through the phone. **End walk** clears the route.
+4. Try **Pause → Resume**, switching tabs and disconnecting headphones. Switching tabs pauses tracking; resume explicitly. Without headphones, check that the app reports the problem rather than playing through the phone. **End walk** clears the route.
 
 ### Pocket mode · experimental
 

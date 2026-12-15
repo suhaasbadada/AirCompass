@@ -1,5 +1,19 @@
 import AVFoundation
 
+enum CueOutput: Equatable {
+    case stereo, pitch, unavailable
+
+    static func select(headphones: Bool, handsFree: Bool, channels: Int, monoAudio: Bool,
+                       shortPrompts: Bool, promptsAllowed: Bool, replay: Bool) -> Self {
+        guard headphones, channels > 0, promptsAllowed else { return .unavailable }
+        if handsFree || shortPrompts {
+            guard !replay else { return .unavailable }
+            if handsFree || channels == 1 || monoAudio { return .pitch }
+        }
+        return channels >= 2 && !monoAudio ? .stereo : .unavailable
+    }
+}
+
 enum Cue: UInt32, Codable {
     // AIRCOMPASS_CUE_* in AirCompassRoute.h
     case leftAhead = 1, leftNow = 2, rightAhead = 3, rightNow = 4
@@ -32,6 +46,18 @@ enum Cue: UInt32, Codable {
     var duration: TimeInterval { Double(aircompass_frames(rawValue)) / Self.rate }
 
     enum RenderError: Error { case unavailable }
+
+    // The Rust renderer attenuates the opposite ear. Copy the full-level
+    // channel to both sides so a mono downmix keeps each note equally audible.
+    func centerForCall(_ buffer: AVAudioPCMBuffer) {
+        guard let channels = buffer.floatChannelData else { return }
+        let count = Int(buffer.frameLength)
+        switch self {
+        case .leftAhead, .leftNow: channels[1].update(from: channels[0], count: count)
+        case .rightAhead, .rightNow: channels[0].update(from: channels[1], count: count)
+        default: break
+        }
+    }
 
     func buffer() throws -> AVAudioPCMBuffer {
         let frames = aircompass_frames(rawValue)
