@@ -198,7 +198,11 @@ final class CuePlayer: ObservableObject {
     }
 
     func playSoundprint(_ record: WalkRecord) {
-        play(enqueue: false, soundprint: record.id) { try SoundprintAudio.buffer(record.events) }
+        playExcerpt(record.events, id: record.id)
+    }
+
+    func playExcerpt(_ events: [WalkEvent], id: UUID) {
+        play(enqueue: false, soundprint: id) { try SoundprintAudio.buffer(events) }
     }
 
     private func prepare(simulation: Bool, replay: Bool) throws -> (request: CuePlayback, name: String) {
