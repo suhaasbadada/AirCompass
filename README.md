@@ -106,7 +106,13 @@ Open **History → Walks** or **Rehearsals** and select a session. Left cues ris
 - **Walking back** requires at least four distinct decreases in route progress spanning 18 m or more over 8–35 seconds. Only precise fixes (accuracy within 5 m) close to the route count. Pauses, unreliable fixes and gaps over five seconds break the sequence. Phone or head orientation is never used.
 - Off-route or ambiguous positions suppress cues. On crossings and out-and-back routes, GPS may not distinguish the legs. The app reports uncertainty rather than guessing a direction. Arrival plays once after two consecutive reliable fixes within 8 m of the end.
 
-This is experimental. Closely spaced turns, overlapping paths, curves and GPS drift can produce missed or incorrect cues. To reroute manually, tap **Find a new route from here** during a live or paused walk. AirCompass pauses the current leg and requests a fresh location for the same destination. Cancel or a failed lookup leaves the original walk paused and resumable. A successful lookup ends that leg, applies your history preferences and opens a fresh preview. Tap **Start walk** to continue. Actual timing and audio coexistence still need field testing.
+### Rerouting
+
+**Automatic during a live walk**, including Pocket mode. After repeated accurate fixes put you more than 15 m plus the GPS uncertainty away from the route, AirCompass waits for three more seconds of off-route readings. It asks Apple Maps for walking directions from your current position to the same destination. The fastest route that matches your latest fix takes over without a tap. The walk stays in one history entry. Distance combines matched progress on each leg and excludes the off-route gap.
+
+Rejoining the original route or pausing cancels a pending change. If directions fail or no route matches, cues stay silent while off route and AirCompass retries after 20 seconds of continued deviation. This requires a network connection. Simulations never request automatic reroutes. Closely spaced turns, overlapping paths, curves and GPS drift can still produce missed or incorrect cues.
+
+**Manual alternative:** Tap **Find a new route from here** during a live or paused walk. Cancel or a failed lookup leaves the original walk paused and resumable. A successful lookup ends that leg, applies your history preferences and opens a fresh preview. Tap **Start walk** to continue.
 
 ## Run the checks
 

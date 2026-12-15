@@ -11,7 +11,7 @@ private final class TestLocationManager: CLLocationManager {
 
 @main
 struct QuietStartTests {
-    @MainActor static func main() {
+    @MainActor static func main() async {
         func point(_ east: Double, _ north: Double) -> CLLocationCoordinate2D {
             CLLocationCoordinate2D(latitude: north / 111_195, longitude: east / 111_195)
         }
@@ -135,6 +135,63 @@ struct QuietStartTests {
         live.preview([quiet])
         precondition(live.phase == .preview && live.route?.id == quiet.id && live.destination === destination)
         live.end()
-        print("Quiet Start, simulation, protected history, Pocket mode and manual rerouting passed")
+
+        // Drive the real Core Location delegate and Rust matcher without GPS or
+        // network calls. A late answer after rejoining must be discarded.
+        var instant = Date()
+        let original = option([start, point(60, 0), end], seconds: 160)
+        let replacement = option([point(30, 40), point(30, 140), end], seconds: 100)
+        var requests = 0
+        var reply: CheckedContinuation<[WalkingRoute], Never>?
+        let (started, signal) = AsyncStream<Void>.makeStream()
+        preferences.set(true, forKey: "pocketMode")
+        let automatic = WalkSession(history: history, preferences: preferences, makeManager: { manager },
+                                    now: { instant }, directions: { _, target in
+            precondition(target === destination)
+            requests += 1
+            if requests == 1 {
+                return await withCheckedContinuation {
+                    reply = $0
+                    signal.yield()
+                    signal.finish()
+                }
+            }
+            if requests == 2 { throw CLError(.network) }
+            return [replacement]
+        })
+        func feed(_ east: Double, _ north: Double, accuracy: Double = 4) {
+            instant.addTimeInterval(1)
+            let fix = CLLocation(coordinate: point(east, north), altitude: 0, horizontalAccuracy: accuracy,
+                                 verticalAccuracy: 2, timestamp: instant)
+            automatic.locationManager(manager, didUpdateLocations: [fix])
+        }
+        automatic.select(destination)
+        automatic.preview([original])
+        automatic.start()
+        automatic.leaveForeground(background: true)
+        feed(20, 0)
+        for _ in 0..<8 { feed(30, 40, accuracy: 25) }
+        feed(30, 40)
+        precondition(automatic.rerouteTask == nil)
+        for _ in 0..<4 { feed(30, 40) }
+        let late = automatic.rerouteTask!
+        for await _ in started { break }
+        feed(21, 0)
+        reply!.resume(returning: [replacement])
+        await late.value
+        precondition(automatic.route?.id == original.id && automatic.rerouteTask == nil)
+        for _ in 0..<5 { feed(30, 40) }
+        await automatic.rerouteTask!.value
+        precondition(automatic.route?.id == original.id && manager.listening)
+        for _ in 0..<19 { feed(30, 40) }
+        precondition(automatic.rerouteTask == nil && requests == 2)
+        feed(30, 40)
+        await automatic.rerouteTask!.value
+        precondition(automatic.route?.id == replacement.id && automatic.pocketMode && manager.listening)
+        feed(30, 55)
+        automatic.end()
+        precondition(!manager.listening && history.records.filter { !$0.isSimulation }.count == 1)
+        precondition(history.records.first(where: { !$0.isSimulation })!.progressMeters > 34)
+        print("Quiet Start, simulation, protected history, Pocket mode and manual/automatic rerouting passed")
     }
 }

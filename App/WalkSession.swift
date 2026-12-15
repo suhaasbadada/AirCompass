@@ -40,16 +40,27 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
     private let history: WalkHistory
     private let preferences: UserDefaults
     private let makeManager: () -> CLLocationManager
+    private let now: () -> Date
+    typealias Directions = @MainActor (MKMapItem, MKMapItem) async throws -> [WalkingRoute]
+    private let directions: Directions
+    private(set) var rerouteTask: Task<Void, Never>?
+    private var offRouteSince: Date?
+    private var retryAfter = Date.distantPast
+    private var previousLegMeters = 0.0
     private var recorder: WalkRecorder?
     // Real time is monotonic. Rehearsals record the virtual walk, independent
     // of playback speed and time spent paused or off screen.
     private var clock: TimeInterval { simulation?.elapsed ?? ProcessInfo.processInfo.systemUptime }
 
     init(history: WalkHistory, preferences: UserDefaults = .standard,
-         makeManager: @escaping () -> CLLocationManager = { CLLocationManager() }) {
+         makeManager: @escaping () -> CLLocationManager = { CLLocationManager() },
+         now: @escaping () -> Date = Date.init,
+         directions: @escaping Directions = WalkingRoute.directions) {
         self.history = history
         self.preferences = preferences
         self.makeManager = makeManager
+        self.now = now
+        self.directions = directions
         super.init()
     }
 
@@ -58,6 +69,8 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
     }
 
     private func beginRecording() {
+        previousLegMeters = 0
+        retryAfter = .distantPast
         guard savesHistory else { return }
         recorder = WalkRecorder(simulated: simulation != nil, startedAt: Date(), now: clock)
     }
@@ -179,7 +192,7 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
         }
         if (phase == .routing && location == nil) || phase == .walking {
             status = phase == .walking ? "Waiting for GPS accuracy of ±\(DistanceUnits.current.format(10)) or better…" : "Finding a starting point…"
-            listeningSince = Date()
+            listeningSince = now()
             #if os(iOS)
             manager.showsBackgroundLocationIndicator = pocketMode
             manager.allowsBackgroundLocationUpdates = pocketMode
@@ -199,6 +212,7 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
             if phase == .routing {
                 fail("Couldn’t get an accurate starting point. Move into open sky and try again.")
             } else if phase == .walking {
+                cancelReroute()
                 guidance = ""
                 location = nil
                 status = "Location is stale. Cues are silent until GPS recovers."
@@ -212,17 +226,20 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
             guard fix.isFresh(), fix.horizontalAccuracy <= 30 else { return }
             stopListening()
             location = fix
-            calculateRoute(from: MKMapItem(placemark: MKPlacemark(coordinate: fix.coordinate)), to: destination)
-        } else if phase == .walking, let progress = tracker?.update(fix) {
+            calculateRoute(from: Self.startItem(fix), to: destination)
+        } else if phase == .walking, let progress = tracker?.update(fix, at: now()) {
             location = fix
             armTimeout()
+            if progress.status != AIRCOMPASS_ROUTE_OFF_ROUTE { cancelReroute() }
             apply(progress)
+            if progress.status == AIRCOMPASS_ROUTE_OFF_ROUTE { considerReroute(fix) }
         }
     }
 
     func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
         guard listeningSince != nil else { return }
         if (error as? CLError)?.code == .locationUnknown {
+            cancelReroute()
             tracker?.breakContinuity()
             guidance = ""
             status = "Waiting for GPS. Cues are silent."
@@ -231,29 +248,73 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
         }
     }
 
+    private static func startItem(_ fix: CLLocation) -> MKMapItem {
+        #if compiler(>=6.2)
+        if #available(iOS 26, macOS 26, *) {
+            return MKMapItem(location: fix, address: nil)
+        }
+        #endif
+        return MKMapItem(placemark: MKPlacemark(coordinate: fix.coordinate))
+    }
+
     private func calculateRoute(from start: MKMapItem, to destination: MKMapItem) {
         phase = .routing
         status = "Finding a walking route…"
-        let directions = MKDirections.Request()
-        directions.source = start
-        directions.destination = destination
-        directions.transportType = .walking
-        directions.requestsAlternateRoutes = true
-        request = Task { [weak self] in
+        request = Task { [weak self, directions] in
             do {
-                let response = try await MKDirections(request: directions).calculate()
+                let walks = try await directions(start, destination)
                 guard let self, !Task.isCancelled else { return }
-                let walks = response.routes.filter { $0.transportType == .walking }
-                guard !walks.isEmpty else {
-                    fail("No walking route found. Try another destination.")
-                    return
-                }
-                preview(walks.compactMap {
-                    WalkingRoute(polyline: $0.polyline, distance: $0.distance, expectedTravelTime: $0.expectedTravelTime)
-                })
+                preview(walks)
             } catch {
                 if !Task.isCancelled { self?.fail("Walking directions failed. \(error.localizedDescription)") }
             }
+        }
+    }
+
+    private func cancelReroute() {
+        offRouteSince = nil
+        rerouteTask?.cancel()
+        rerouteTask = nil
+    }
+
+    private func considerReroute(_ fix: CLLocation) {
+        guard let destination else { return }
+        // Rust already requires consecutive accurate, distant fixes. Let the
+        // walker rejoin briefly before sending a new request to Apple Maps.
+        if offRouteSince == nil { offRouteSince = fix.timestamp }
+        guard rerouteTask == nil else {
+            status = "Finding a new route…"
+            return
+        }
+        guard fix.timestamp >= retryAfter else {
+            status = "Still off route. Retrying automatically. Cues are silent."
+            return
+        }
+        guard let since = offRouteSince, fix.timestamp.timeIntervalSince(since) >= 3 else { return }
+        status = "Finding a new route…"
+        let start = Self.startItem(fix)
+        rerouteTask = Task { [weak self, directions] in
+            guard !Task.isCancelled else { return }
+            let routes = try? await directions(start, destination)
+            guard let self, !Task.isCancelled, phase == .walking else { return }
+            rerouteTask = nil
+            retryAfter = now().addingTimeInterval(20)
+            // Validate against the latest fix, not the one sent before the
+            // network round trip. Never interrupt a walk with a preview.
+            if let latest = location, latest.isFresh(at: now()) {
+                for candidate in WalkingRoute.choices(routes ?? []) {
+                    guard let match = candidate.tracker.update(latest, at: now()),
+                          match.status == AIRCOMPASS_ROUTE_TRACKING else { continue }
+                    previousLegMeters += tracker?.progressMeters ?? 0
+                    choices = [candidate]
+                    route = candidate
+                    offRouteSince = nil
+                    apply(match)
+                    status = "Route updated."
+                    return
+                }
+            }
+            status = "No reliable new route yet. Retrying automatically."
         }
     }
 
@@ -326,6 +387,7 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
     }
 
     private func stopListening() {
+        cancelReroute()
         tracker?.breakContinuity()
         if listeningSince != nil {
             listeningSince = nil
@@ -421,7 +483,7 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
     }
 
     private func apply(_ progress: AirCompassProgress) {
-        recorder?.observe(progressMeters: simulation?.progressMeters ?? tracker?.progressMeters ?? 0,
+        recorder?.observe(progressMeters: simulation?.progressMeters ?? (previousLegMeters + (tracker?.progressMeters ?? 0)),
                           cue: progress.cue, at: clock)
         guidance = ""
         switch progress.status {
@@ -441,7 +503,7 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
         case AIRCOMPASS_ROUTE_AMBIGUOUS:
             status = "Two parts of the route are too close to tell apart. Check the map. Cues are silent."
         case AIRCOMPASS_ROUTE_OFF_ROUTE:
-            status = simulation == nil ? "Off route. Return to the line or find a new route from here. Cues are silent."
+            status = simulation == nil ? "Off route. Checking your position before rerouting…"
                 : "Off route. Cues are silent."
         case AIRCOMPASS_ROUTE_TRACKING:
             status = "Following the walking route."

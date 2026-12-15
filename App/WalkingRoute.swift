@@ -15,6 +15,18 @@ struct WalkingRoute: Identifiable {
     let tracker: RouteTracker
     let firstCue: FirstCue?
 
+    @MainActor static func directions(from start: MKMapItem, to destination: MKMapItem) async throws -> [WalkingRoute] {
+        let request = MKDirections.Request()
+        request.source = start
+        request.destination = destination
+        request.transportType = .walking
+        request.requestsAlternateRoutes = true
+        let response = try await MKDirections(request: request).calculate()
+        return response.routes.filter { $0.transportType == .walking }.compactMap {
+            WalkingRoute(polyline: $0.polyline, distance: $0.distance, expectedTravelTime: $0.expectedTravelTime)
+        }
+    }
+
     init?(polyline: MKPolyline, distance: Double, expectedTravelTime: TimeInterval) {
         guard distance.isFinite, distance > 0, expectedTravelTime.isFinite, expectedTravelTime > 0,
               let tracker = RouteTracker(polyline) else { return nil }
