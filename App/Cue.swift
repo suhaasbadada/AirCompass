@@ -14,7 +14,7 @@ enum CueOutput: Equatable {
     }
 }
 
-enum Cue: UInt32, Codable {
+enum Cue: UInt32, Codable, CaseIterable {
     // AIRCOMPASS_CUE_* in AirCompassRoute.h
     case leftAhead = 1, leftNow = 2, rightAhead = 3, rightNow = 4
     case uTurn = 5, wrongWay = 6, arrival = 7

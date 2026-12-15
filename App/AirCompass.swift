@@ -178,60 +178,115 @@ final class CuePlayer: ObservableObject {
 
 struct SoundLab: View {
     @EnvironmentObject private var audio: CuePlayer
-    @State private var selected = Cue.leftAhead
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var selected: Cue?
 
     private func tint(_ cue: Cue) -> Color {
         switch cue {
-        case .leftAhead, .leftNow: Color(red: 0.46, green: 0.79, blue: 1)
-        case .rightAhead, .rightNow: Color(red: 1, green: 0.67, blue: 0.46)
-        case .uTurn: .cyan
-        case .wrongWay: .yellow
+        case .leftAhead, .leftNow: .leftInk
+        case .rightAhead, .rightNow: .rightInk
+        case .uTurn: .pink
+        case .wrongWay: .secondary
         case .arrival: .mint
         }
     }
 
-    private func preview(_ cue: Cue, _ description: String? = nil) -> some View {
-        Button {
+    private func preview(_ cue: Cue, _ description: String) -> some View {
+        let active = selected == cue
+        return Button {
             selected = cue
             audio.play(cue)
         } label: {
-            VStack(spacing: 4) {
-                Label(cue.name, systemImage: cue.symbol).font(.headline)
-                if let description { Text(description).font(.subheadline) }
+            HStack(spacing: 14) {
+                Image(systemName: cue.symbol)
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(tint(cue))
+                    .frame(minWidth: 26)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(cue.name).font(.body.weight(.medium))
+                    Text(description).font(.footnote).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                if typeSize <= .large {
+                    CueWaveform(cue: cue)
+                        .foregroundStyle(active ? tint(cue) : Color.secondary.opacity(0.45))
+                }
+                Image(systemName: "play.fill")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(active ? tint(cue) : Color.secondary)
             }
-            .padding(8).frame(maxWidth: .infinity, minHeight: 52)
-            .background(tint(cue), in: RoundedRectangle(cornerRadius: 16))
-            .foregroundStyle(.black)
+            .multilineTextAlignment(.leading)
+            .frame(minHeight: 48)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Play \(cue.name)")
+        .accessibilityHint(description)
+        .accessibilityAddTraits(active ? .isSelected : [])
+        .listRowBackground(active ? tint(cue).opacity(0.10) : Color(uiColor: .secondarySystemGroupedBackground))
+        .alignmentGuide(.listRowSeparatorLeading) { _ in 40 }
     }
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 14) {
-                Label("AirCompass", systemImage: "location.north.circle.fill")
-                    .font(.title2.bold())
-                Text("Headphone sound check · No GPS").foregroundStyle(.secondary)
-                ZStack {
-                    ForEach(1...3, id: \.self) { ring in
-                        Circle().stroke(tint(selected).opacity(0.24)).padding(CGFloat(ring * 10))
-                    }
-                    Image(systemName: selected.symbol)
-                        .font(.system(size: 44, weight: .bold)).foregroundStyle(tint(selected))
-                }.frame(height: 140).accessibilityHidden(true)
-                Text(selected.name).font(.title.bold())
-                Text(audio.status).foregroundStyle(.secondary)
-                Text("One pulse means ahead. Two mean turn now.")
-                Text("On a mono call, listen for pitch: low left, high right.")
-                    .font(.subheadline).foregroundStyle(.secondary)
-                HStack { preview(.leftAhead); preview(.rightAhead) }
-                HStack { preview(.leftNow); preview(.rightNow) }
-                preview(.uTurn, "High–low–high · planned reversal")
-                preview(.wrongWay, "Falling pair · check your route")
-                preview(.arrival, "Soft rising chime · near the end")
-            }.multilineTextAlignment(.center).padding(24)
+        NavigationStack {
+            List {
+                Section {
+                    preview(.leftAhead, "Low · Single pulse")
+                    preview(.rightAhead, "High · Single pulse")
+                    preview(.leftNow, "Low · Double pulse")
+                    preview(.rightNow, "High · Double pulse")
+                } header: {
+                    Label(audio.status, systemImage: "headphones")
+                        .font(.subheadline).textCase(nil)
+                        .padding(.bottom, 8)
+                } footer: {
+                    Text("On a mono call, pitch tells you the direction: low for left, high for right.")
+                }
+                Section("Route alerts") {
+                    preview(.uTurn, "High–low–high")
+                    preview(.wrongWay, "Falling pair")
+                    preview(.arrival, "Rising chime")
+                }
+            }
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .background(Color.walkBackground)
+            .navigationTitle("Sound check")
         }
-        .background(Color.walkBackground.ignoresSafeArea())
         .onAppear { audio.checkOutput() }
         .onDisappear { audio.stop("Sound check stopped.") }
+    }
+}
+
+private struct CueWaveform: View {
+    let cue: Cue
+
+    // Cache only peak levels, sampled from the same audio the button plays.
+    private static let peaks: [Cue: [CGFloat]] = {
+        var result: [Cue: [CGFloat]] = [:]
+        for cue in Cue.allCases {
+            guard let buffer = try? cue.buffer(), let channels = buffer.floatChannelData else { continue }
+            let frames = Int(buffer.frameLength)
+            result[cue] = (0..<24).map { bar in
+                var peak: Float = 0
+                for frame in (bar * frames / 24)..<((bar + 1) * frames / 24) {
+                    peak = max(peak, abs(channels[0][frame]), abs(channels[1][frame]))
+                }
+                return CGFloat(peak)
+            }
+        }
+        return result
+    }()
+
+    var body: some View {
+        Canvas { context, size in
+            for (index, peak) in (Self.peaks[cue] ?? []).enumerated() {
+                let height = max(2, min(size.height, peak * 180))
+                let rect = CGRect(x: CGFloat(index) * 3, y: (size.height - height) / 2, width: 2, height: height)
+                context.fill(Path(roundedRect: rect, cornerRadius: 1), with: .foreground)
+            }
+        }
+        .frame(width: 71, height: 24)
+        .accessibilityHidden(true)
     }
 }
