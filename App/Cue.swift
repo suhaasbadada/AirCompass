@@ -1,6 +1,6 @@
 import AVFoundation
 
-enum Cue: UInt32 {
+enum Cue: UInt32, Codable {
     // AIRCOMPASS_CUE_* in AirCompassRoute.h
     case leftAhead = 1, leftNow = 2, rightAhead = 3, rightNow = 4
     case uTurn = 5, wrongWay = 6, arrival = 7

@@ -18,6 +18,29 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
     @Published private(set) var guidanceSymbol = "figure.walk"
     let cues = PassthroughSubject<Cue, Never>()
 
+    private let history: WalkHistory
+    private var recorder: WalkRecorder?
+    // Real time is monotonic. Rehearsals record the virtual walk, independent
+    // of playback speed and time spent paused or off screen.
+    private var clock: TimeInterval { simulation?.elapsed ?? ProcessInfo.processInfo.systemUptime }
+
+    init(history: WalkHistory) {
+        self.history = history
+        super.init()
+    }
+
+    private func beginRecording() {
+        recorder = WalkRecorder(simulated: simulation != nil, startedAt: Date(), now: clock)
+    }
+
+    private func finishRecording(completed: Bool) {
+        guard let recorder else { return }
+        self.recorder = nil
+        if let record = recorder.finish(completed: completed, at: clock) {
+            history.add(record)
+        }
+    }
+
     var isGuiding: Bool { phase == .walking || simulation?.state == .playing }
     var choosingStart: Bool { destination != nil && (phase == .idle || phase == .searching) }
     var waitingForStart: Bool { phase == .routing && manualStart == nil && location == nil }
@@ -181,12 +204,14 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
 
     func start() {
         guard phase == .preview || phase == .paused, manualStart == nil, tracker != nil else { return }
+        if phase == .preview { beginRecording() } else { recorder?.resume(at: clock) }
         phase = .walking
         location = nil
         checkPermission()
     }
 
     func pause() {
+        if isGuiding { recorder?.pause(at: clock) }
         if let simulation, simulation.state == .playing {
             simulation.pause()
             status = "Simulation paused."
@@ -206,6 +231,7 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
     }
 
     func end() {
+        finishRecording(completed: false)
         request?.cancel()
         request = nil
         stopListening()
@@ -232,6 +258,7 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
     }
 
     private func fail(_ message: String) {
+        finishRecording(completed: false)
         stopListening()
         request?.cancel()
         manualStart = nil
@@ -252,6 +279,7 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
         stopListening()
         location = nil
         simulation = replay
+        beginRecording()
         phase = .simulation
         status = "Following a virtual walker. No live GPS."
     }
@@ -259,6 +287,7 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
     func resumeSimulation() {
         guard let simulation, simulation.state == .paused else { return }
         simulation.play()
+        recorder?.resume(at: clock)
         status = "Resuming simulation…"
     }
 
@@ -274,13 +303,16 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
 
     func restartSimulation() {
         guard let simulation else { return }
+        finishRecording(completed: false)
         simulation.restart()
+        beginRecording()
         guidance = ""
         status = "Restarting simulation…"
     }
 
     func endSimulation() {
         guard simulation != nil else { return }
+        finishRecording(completed: false)
         simulation = nil
         guidance = ""
         phase = .preview
@@ -292,15 +324,19 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
         guard let simulation, simulation.state == .playing else { return }
         if let progress = simulation.advance(seconds: seconds) { apply(progress) }
         if simulation.state == .unsupported {
+            finishRecording(completed: false)
             guidance = ""
             status = "Simulation stopped. The route endpoint could not be confirmed."
         }
     }
 
     private func apply(_ progress: AirCompassProgress) {
+        recorder?.observe(progressMeters: simulation?.progressMeters ?? tracker?.progressMeters ?? 0,
+                          cue: progress.cue, at: clock)
         guidance = ""
         switch progress.status {
         case AIRCOMPASS_ROUTE_ARRIVED:
+            finishRecording(completed: true)
             if simulation == nil {
                 stopListening()
                 phase = .arrived

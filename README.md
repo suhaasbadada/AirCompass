@@ -67,7 +67,18 @@ Xcode builds the matching Rust library automatically. Regenerate the project aft
 
 The screen stays awake during active foreground guidance or simulation. Pausing, finishing or leaving the screen restores automatic sleep. Manually locking the phone or switching apps pauses playback and tracking; resume explicitly.
 
-Location is requested only for **Use my location**. Search, map display and walking directions use Apple Maps services, including the route endpoints. The app keeps progress in memory, doesn’t record a location history and requests neither background location nor microphone access.
+Location is requested only for **Use my location**. Search, map display and walking directions use Apple Maps services, including the route endpoints. The app requests neither background location nor microphone access.
+
+## Your walk has a Soundprint
+
+Open **History → Walks** or **Rehearsals** and select a session. Left cues rise above the line in blue, right cues fall below it in orange, and centered sounds cross both sides. Tap **Replay** to hear the first 20 cues through stereo headphones, with long gaps compressed. The timeline records guidance triggers, not whether you heard them.
+
+**Share card** opens the system share sheet with a newly rendered image of the rhythm, duration, cue count and longest cue-free stretch. It marks rehearsals and omits the date, places, map and route. Nothing is shared automatically.
+
+- Completed sessions are saved. Ending or restarting also saves a session after at least 10 m of estimated progress, one cue or 30 active seconds. Paused time is excluded. Rehearsals use simulated time and never count toward walk totals.
+- Progress is the farthest estimated position along the planned path, **not distance walked**. Backtracking doesn’t add distance. The first 200 cue events are kept; the longest quiet stretch covers the full session.
+- The newest 50 walks and 20 rehearsals stay in protected, backup-excluded local storage. The archive stores a random ID, start time, session kind, completion, duration, estimated progress, cue types and offsets, quiet time and a truncation flag. No coordinates, GPS tracks, destination names, addresses or map images. No account or analytics.
+- Use the trash button in a detail view or delete all entries in one category. A damaged or newer archive is preserved rather than overwritten.
 
 ## How it works
 
@@ -88,6 +99,10 @@ sh Tools/build-mac.sh App/RouteTracker.swift tests/WalkReplay.swift -o .build/re
 .build/replay
 sh Tools/build-mac.sh App/RouteTracker.swift tests/SimulationReplay.swift -o .build/simReplay
 .build/simReplay
+sh Tools/build-mac.sh App/WalkHistory.swift tests/HistoryReplay.swift -o .build/history
+.build/history
+sh Tools/build-mac.sh App/WalkHistory.swift App/Soundprint.swift tests/SoundprintReplay.swift -o .build/soundprint
+.build/soundprint
 sh render.sh
 python3 tests/sound.py
 open AirCompass.wav

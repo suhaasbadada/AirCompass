@@ -5,7 +5,7 @@ import UIKit
 
 @MainActor
 struct WalkView: View {
-    @StateObject private var session = WalkSession()
+    @StateObject private var session: WalkSession
     @EnvironmentObject private var audio: CuePlayer
     @Environment(\.scenePhase) private var scenePhase
     @State private var query = ""
@@ -14,6 +14,10 @@ struct WalkView: View {
 
     private let blue = Color(red: 0.46, green: 0.79, blue: 1)
     private let orange = Color(red: 1, green: 0.67, blue: 0.46)
+
+    init(history: WalkHistory) {
+        _session = StateObject(wrappedValue: WalkSession(history: history))
+    }
 
     private var planning: Bool { session.phase == .idle || session.phase == .searching }
     private var searchTerm: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }

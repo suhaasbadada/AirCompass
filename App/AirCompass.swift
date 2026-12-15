@@ -6,15 +6,18 @@ import UIKit
 @main
 struct AirCompass: App {
     @StateObject private var audio = CuePlayer()
+    @StateObject private var history = WalkHistory()
     @Environment(\.scenePhase) private var phase
 
     var body: some Scene {
         WindowGroup {
             TabView {
-                WalkView().tabItem { Label("Walk", systemImage: "figure.walk") }
+                WalkView(history: history).tabItem { Label("Walk", systemImage: "figure.walk") }
                 SoundLab().tabItem { Label("Sound check", systemImage: "headphones") }
+                HistoryView().tabItem { Label("History", systemImage: "waveform") }
             }
             .environmentObject(audio)
+            .environmentObject(history)
             .preferredColorScheme(.dark)
             .onChange(of: phase) { _, state in
                 if state != .active { audio.stop("Audio paused.") }
@@ -35,6 +38,7 @@ struct AirCompass: App {
 @MainActor
 final class CuePlayer: ObservableObject {
     @Published var status = "Connect stereo headphones and try Sound check."
+    @Published private(set) var playingSoundprint: UUID?
     private let session = AVAudioSession.sharedInstance()
     private let engine = AVAudioEngine()
     private let player = AVAudioPlayerNode()
@@ -47,6 +51,7 @@ final class CuePlayer: ObservableObject {
 
     func stop(_ message: String) {
         generation += 1
+        playingSoundprint = nil
         player.stop()
         engine.stop()
         try? session.setActive(false, options: .notifyOthersOnDeactivation)
@@ -68,13 +73,23 @@ final class CuePlayer: ObservableObject {
     }
 
     func play(_ cue: Cue, enqueue: Bool = false) {
+        play(enqueue: enqueue && playingSoundprint == nil) { try cue.buffer() }
+    }
+
+    func playSoundprint(_ record: WalkRecord) {
+        play(enqueue: false, soundprint: record.id) { try SoundprintAudio.buffer(record.events) }
+    }
+
+    private func play(enqueue: Bool, soundprint: UUID? = nil, render: () throws -> AVAudioPCMBuffer) {
         generation += 1
         let request = generation
         // Simulation can cross two cue boundaries within a single sound.
         // Schedule in order on the same node, and let only the final buffer
         // deactivate the session. Manual previews still replace one another.
         if !enqueue { player.stop() }
+        playingSoundprint = nil
         do {
+            let buffer = try render()
             try session.setCategory(.playback, mode: .default, options: .mixWithOthers)
             try session.setActive(true)
             let outputs = session.currentRoute.outputs
@@ -88,7 +103,6 @@ final class CuePlayer: ObservableObject {
                 return
             }
             if !engine.isRunning { try engine.start() }
-            let buffer = try cue.buffer()
             player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
                 Task { @MainActor in
                     guard let self, self.generation == request else { return }
@@ -96,6 +110,7 @@ final class CuePlayer: ObservableObject {
                 }
             }
             if !player.isPlaying { player.play() }
+            playingSoundprint = soundprint
             status = "Playing · \(output.portName)"
         } catch {
             stop("Audio unavailable. Check your output and try again.")
