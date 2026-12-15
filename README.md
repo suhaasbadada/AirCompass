@@ -1,37 +1,34 @@
 # AirCompass · Hear your next turn
 
-**An AirPods-first walking prototype for iPhone.** Search for a place, preview a walking route and hear short left or right cues as you approach a turn. The app runs in the foreground. The browser demo plays just the four sounds.
+**An AirPods-first walking prototype for iPhone.** Search for a place, preview a walking route and hear short left or right cues as you approach a turn. The app runs in the foreground. Try all seven sounds in the browser.
 
-**[Listen to the 8-second stereo demo](https://raw.githubusercontent.com/suhaasbadada/AirCompass/main/aircompass-demo.mp3)** · [Try the interactive sound check](#try-it-in-a-browser) · [Build for iPhone](#build-for-iphone) · [Share feedback](https://github.com/suhaasbadada/AirCompass/issues/new)
+**[Listen to the 8-second stereo demo](aircompass-demo.mp3)** · [Try the interactive sound check](#try-it-in-a-browser) · [Build for iPhone](#build-for-iphone) · [Share feedback](https://github.com/suhaasbadada/AirCompass/issues/new)
 
-[![AirCompass stereo sound check with blue left and orange right turn controls](preview.png)](https://raw.githubusercontent.com/suhaasbadada/AirCompass/main/aircompass-demo.mp3)
+[![AirCompass stereo sound check with blue left and orange right turn controls](preview.png)](aircompass-demo.mp3)
 
 ## What am I listening for?
 
-Put on stereo headphones at a comfortable volume. The clip plays four instructions:
+Put on stereo headphones at a comfortable volume. The clip plays each cue once, one second apart:
 
 | Time | Cue | Meaning |
 | --- | --- | --- |
 | 0:00.5 | One lower note on the left | Left turn ahead |
-| 0:02.5 | One higher note on the right | Right turn ahead |
-| 0:04.5 | Two notes on the left | Turn left now |
-| 0:06.5 | Two notes on the right | Turn right now |
+| 0:01.5 | One higher note on the right | Right turn ahead |
+| 0:02.5 | Quick double tap on the left | Turn left now |
+| 0:03.5 | Quick double tap on the right | Turn right now |
+| 0:04.5 | High–low–high | U-turn on the planned path |
+| 0:05.5 | Falling pair | Walking back: check the map before changing direction |
+| 0:06.5 | Soft rising chime | Arrived near the route endpoint |
 
 The sound check uses **stereo panning**, not head tracking. The pitch reinforces direction, and the pulse count tells you when to turn. The interface pairs each color with an arrow and words.
 
-The iPhone **Sound check** also previews three signals played in both ears. Straight walking stays quiet.
-
-| Sound | On screen | Meaning |
-| --- | --- | --- |
-| High–low–high | U-turn arrow · U-turn ahead | The planned path bends back. Check the map for the turn. |
-| Three low notes | Warning triangle · Walking back | You appear to be retracing the route. Check your position before changing direction. |
-| Three rising notes | Checkered flag · Arrived | Two recent, accurate fixes place you near the route endpoint. |
+The double taps start 150 ms apart. The last three sounds play equally in both ears. The arrival chime layers three notes over 410 ms. Straight walking stays quiet.
 
 ## Try it in a browser
 
 [Download the project ZIP](https://github.com/suhaasbadada/AirCompass/archive/refs/heads/main.zip), unzip it and open `index.html`. No server, account, microphone or location permission required. The page synthesizes each cue locally with the Web Audio API.
 
-Ask someone to tap the four buttons in a random order while you look away. Can you identify both the side and the timing? Try it again with a podcast playing. [Tell us what you heard](https://github.com/suhaasbadada/AirCompass/issues/new) with your headphones, OS, audio source and any missed cues. Please leave out addresses, device identifiers and recordings of conversations.
+Ask someone to tap the buttons in a random order while you look away. Can you identify both the side and the timing? Try it again with a podcast playing. [Tell us what you heard](https://github.com/suhaasbadada/AirCompass/issues/new) with your headphones, OS, audio source and any missed cues. Please leave out addresses, device identifiers and recordings of conversations.
 
 ## Build for iPhone
 
