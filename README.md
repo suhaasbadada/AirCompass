@@ -79,6 +79,8 @@ Rust locates the first planned cue window on the route. AirCompass scales that d
 3. Tap **Start walk** on a familiar path. Look for distance to the next turn, location accuracy and headphone status. Live cues require estimated accuracy of ±10 m or better and a clear match to the route. Try open sky if the estimate is poor. Don’t rely on the prototype to cross streets.
 4. Try **Pause → Resume**, switching tabs and disconnecting headphones. Switching tabs pauses tracking; resume explicitly. Without headphones, check that the app reports the problem rather than playing through the phone. **End walk** clears the route.
 
+The live turn card estimates remaining distance and time from matched progress and Apple Maps’ route estimate. It hides these estimates during GPS loss, uncertain matches, backtracking and shortcuts. The map follows your walk by default; pan or zoom to explore, tap the arrow to follow again or the diagonal arrows for the whole route. **End walk** asks for confirmation.
+
 ### Pocket mode · experimental
 
 If GPS goes stale, AirCompass clears the previous direction and location marker and waits for a fresh match. If location permission is revoked, the walk pauses. Open location settings, select **While Using the App** and **Precise Location**, then return and resume.

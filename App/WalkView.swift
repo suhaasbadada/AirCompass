@@ -14,6 +14,9 @@ struct WalkView: View {
     @Environment(\.openURL) private var openURL
     @State private var query = ""
     @State private var camera: MapCameraPosition = .automatic
+    @State private var following = false
+    @State private var lastCenter: CLLocation?
+    @State private var confirmEnd = false
     @FocusState private var editing: Bool
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -62,7 +65,7 @@ struct WalkView: View {
                 }
                 if planning { searchField }
                 if !session.guidance.isEmpty {
-                    Label(session.guidance, systemImage: session.guidanceSymbol).font(.title.bold())
+                    guidance
                 }
                 if !planning || session.submittedQuery == searchTerm {
                     HStack(alignment: .firstTextBaseline) {
@@ -107,6 +110,14 @@ struct WalkView: View {
                 } else if let route = session.route, !session.replanning {
                     preview(route)
                 }
+                if session.phase == .walking || session.phase == .paused {
+                    Button(action: session.replan) {
+                        Label("Find a new route from here", systemImage: "arrow.triangle.turn.up.right.diamond")
+                            .frame(minHeight: 44)
+                    }
+                    Text("Keeps your destination. A new route ends this leg and opens a preview.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
                 if session.phase == .preview {
                     Text("One pulse means ahead. A quick double means turn now.")
                         .font(.subheadline).foregroundStyle(.secondary)
@@ -118,7 +129,18 @@ struct WalkView: View {
         .scrollDismissesKeyboard(.interactively)
         .background(Color.walkBackground.ignoresSafeArea())
         .onAppear { audio.checkOutput() }
-        .onChange(of: session.route?.id) { _, _ in camera = .automatic }
+        .onChange(of: session.route?.id) { _, _ in
+            if following, let fix = session.location { center(fix) }
+            else { camera = .automatic }
+        }
+        .onChange(of: camera.positionedByUser) { _, manual in
+            if manual { following = false }
+        }
+        .onChange(of: session.location) { _, fix in
+            guard following, scenePhase == .active, let fix, fix.horizontalAccuracy <= 30 else { return }
+            if let lastCenter, lastCenter.distance(from: fix) < 20 { return }
+            center(fix)
+        }
         .onChange(of: session.takingShortcut) { _, active in
             if active { audio.stop("Shortcut started.") }
         }
@@ -140,6 +162,8 @@ struct WalkView: View {
             if state == .paused || state == .unsupported { audio.stop("Simulation audio stopped.") }
         }
         .onChange(of: session.phase) { previous, current in
+            if current == .walking && previous != .paused { following = true; lastCenter = nil }
+            if current == .preview || current == .idle { following = false; camera = .automatic }
             if previous == .simulation || previous == .arrived || (previous == .walking && current != .arrived) {
                 audio.stop("Walking cues stopped.")
             }
@@ -155,6 +179,33 @@ struct WalkView: View {
             }
             session.leaveScreen()
         }
+    }
+
+    private func center(_ fix: CLLocation) {
+        lastCenter = fix
+        camera = .region(MKCoordinateRegion(center: fix.coordinate, latitudinalMeters: 220, longitudinalMeters: 220))
+    }
+
+    private var guidance: some View {
+        let ink: Color = switch session.guidanceSymbol {
+        case Cue.leftAhead.symbol: .leftInk
+        case Cue.rightAhead.symbol: .rightInk
+        case Cue.uTurn.symbol: .pink
+        default: .primary
+        }
+        return VStack(alignment: .leading, spacing: 12) {
+            Label(session.guidance, systemImage: session.guidanceSymbol)
+                .font(.system(.title, design: .rounded, weight: .bold))
+                .foregroundStyle(ink).accessibilityAddTraits(.isHeader)
+            if let left = session.remaining {
+                ProgressView(value: left.fractionComplete)
+                    .tint(ink).accessibilityLabel("Route progress")
+                Text("\(units.format(left.meters)) remaining · ~\(max(1, Int(ceil(left.seconds / 60)))) min")
+                    .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16).background(ink.opacity(0.07), in: RoundedRectangle(cornerRadius: 18))
     }
 
     private func search() {
@@ -307,19 +358,17 @@ struct WalkView: View {
                 } else {
                     action("Resume", "play.fill", blue, session.start)
                 }
-                action("End walk", "stop.fill", orange, session.end)
+                action("End walk", "stop.fill", orange) { confirmEnd = true }
+                    .confirmationDialog("End this walk?", isPresented: $confirmEnd, titleVisibility: .visible) {
+                        Button("End walk", role: .destructive, action: session.end)
+                        Button("Cancel", role: .cancel) {}
+                    }
             }
             if session.phase == .walking {
                 action(session.takingShortcut ? "Resume navigation" : "Taking a shortcut",
                        session.takingShortcut ? "location.fill" : "point.topleft.down.to.point.bottomright.curvepath",
                        .mint, session.toggleShortcut)
             }
-            Button(action: session.replan) {
-                Label("Find a new route from here", systemImage: "arrow.triangle.turn.up.right.diamond")
-                    .frame(minHeight: 44)
-            }
-            Text("Keeps your destination. A new route ends this leg and opens a preview.")
-                .font(.footnote).foregroundStyle(.secondary)
         case .searching, .routing:
             if session.waitingForStart && !session.replanning {
                 Button("Search for a start instead", action: session.searchForStart)
@@ -464,7 +513,9 @@ struct WalkView: View {
         let duration = Duration.seconds(route.expectedTravelTime)
             .formatted(.units(allowed: [.hours, .minutes], width: .abbreviated))
         return VStack(alignment: .leading, spacing: 8) {
-            Text("\(distance) · \(duration)").font(.headline)
+            if session.phase == .preview {
+                Text("\(distance) · \(duration)").font(.headline)
+            }
             Map(position: $camera, interactionModes: [.pan, .zoom]) {
                 MapPolyline(route.polyline).stroke(blue, lineWidth: 5)
                 if let destination = session.destination {
@@ -484,13 +535,14 @@ struct WalkView: View {
                 VStack(spacing: 4) {
                     if let coordinate = session.simulation?.coordinate ?? location?.coordinate {
                         Button {
-                            camera = .region(MKCoordinateRegion(center: coordinate,
-                                latitudinalMeters: 220, longitudinalMeters: 220))
+                            following = session.phase == .walking
+                            center(CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude))
                         } label: {
-                            Image(systemName: "location.fill").frame(width: 44, height: 44)
-                        }.accessibilityLabel("Center on walker")
+                            Image(systemName: following ? "location.fill" : "location").frame(width: 44, height: 44)
+                        }.accessibilityLabel(session.phase == .walking ? "Follow walker" : "Center on walker")
+                            .accessibilityAddTraits(following ? .isSelected : [])
                     }
-                    Button { camera = .automatic } label: {
+                    Button { following = false; camera = .automatic } label: {
                         Image(systemName: "arrow.up.left.and.arrow.down.right").frame(width: 44, height: 44)
                     }.accessibilityLabel("Show whole route")
                 }.background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14)).padding(10)

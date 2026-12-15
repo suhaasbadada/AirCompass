@@ -90,6 +90,23 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
     var isGuiding: Bool { phase == .walking || simulation?.state == .playing }
     var pocketMode: Bool { phase == .walking && preferences.bool(forKey: "pocketMode") }
 
+    struct Remaining {
+        let meters: Double
+        let seconds: TimeInterval
+        let fractionComplete: Double
+    }
+
+    // Progress is a high-water mark, not a live position when walking back,
+    // off-route or taking a shortcut. Hide estimates in all those states.
+    private var matched = false
+    var remaining: Remaining? {
+        guard phase == .walking, matched, !takingShortcut, let route,
+              location?.isFresh(at: now()) == true else { return nil }
+        let fraction = min(1, route.tracker.progressMeters / route.tracker.forecast.length_meters)
+        return Remaining(meters: route.distance * (1 - fraction),
+                         seconds: route.expectedTravelTime * (1 - fraction), fractionComplete: fraction)
+    }
+
     func leaveForeground(background: Bool) {
         guard !pocketMode else { return }
         if background { leaveScreen() } else { pause() }
@@ -176,6 +193,7 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
         cancelReroute()
         retryAfter = .distantPast
         tracker.breakContinuity()
+        matched = false
         takingShortcut.toggle()
         guidance = ""
         status = takingShortcut ? "Shortcut · Turn cues and rerouting are on hold until you rejoin ahead."
@@ -251,6 +269,7 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
     }
 
     private func loseFix() {
+        matched = false
         cancelReroute()
         tracker?.breakContinuity()
         guidance = ""
@@ -445,6 +464,7 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
     }
 
     private func stopListening() {
+        matched = false
         takingShortcut = false
         cancelReroute()
         tracker?.breakContinuity()
@@ -555,6 +575,7 @@ final class WalkSession: NSObject, ObservableObject, @preconcurrency CLLocationM
     }
 
     private func apply(_ progress: AirCompassProgress) {
+        matched = progress.status == AIRCOMPASS_ROUTE_TRACKING
         recorder?.observe(progressMeters: simulation?.progressMeters ?? (progressOffset + (tracker?.progressMeters ?? 0)),
                           cue: progress.cue, at: clock)
         guidance = ""

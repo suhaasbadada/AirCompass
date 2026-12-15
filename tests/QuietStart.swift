@@ -190,8 +190,10 @@ struct QuietStartTests {
         automatic.leaveForeground(background: true)
         feed(12, 0)
         precondition(!automatic.guidance.isEmpty)
+        let initial = automatic.remaining!
+        precondition(abs(initial.meters - 188) < 0.5 && abs(initial.seconds - 150.4) < 0.5)
         automatic.locationManager(manager, didFailWithError: CLError(.locationUnknown))
-        precondition(automatic.location == nil && automatic.guidance.isEmpty && manager.listening)
+        precondition(automatic.location == nil && automatic.guidance.isEmpty && manager.listening && automatic.remaining == nil)
         feed(14, 0)
         precondition(!automatic.guidance.isEmpty)
         manager.permission = .denied
@@ -204,6 +206,7 @@ struct QuietStartTests {
         precondition(manager.listening && automatic.route?.id == original.id)
         feed(20, 0)
         for _ in 0..<8 { feed(30, 40, accuracy: 25) }
+        precondition(automatic.remaining == nil)
         feed(30, 40)
         precondition(automatic.rerouteTask == nil)
         for _ in 0..<4 { feed(30, 40) }
@@ -221,8 +224,10 @@ struct QuietStartTests {
         feed(30, 40)
         await automatic.rerouteTask!.value
         precondition(automatic.route?.id == replacement.id && automatic.pocketMode && manager.listening)
+        precondition(abs(automatic.remaining!.seconds - 100) < 0.1)
         feed(30, 55)
         automatic.toggleShortcut()
+        precondition(automatic.remaining == nil)
         for _ in 0..<25 { feed(65, 70) }
         precondition(automatic.takingShortcut && automatic.rerouteTask == nil && requests == 3)
         feed(30, 100)
