@@ -89,7 +89,7 @@ struct AirCompass: App {
                 audio.checkOutput(invalidatedAt: invalidatedAt)
             }
             .onReceive(AVAudioSession.sharedInstance().publisher(for: \.outputVolume, options: .new)
-                .map { $0 == 0 }.removeDuplicates().map { $0 ? DispatchTime.now() : nil }
+                .map { $0 == 0 ? DispatchTime.now() : nil }
                 .receive(on: DispatchQueue.main)) { invalidatedAt in
                 audio.checkOutput(invalidatedAt: invalidatedAt)
             }
@@ -98,7 +98,7 @@ struct AirCompass: App {
 }
 
 @MainActor
-final class CuePlayer: ObservableObject {
+final class CuePlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
     @Published private(set) var status = "Connect headphones and try Sound check."
     private let pitchGuide = "Call audio · Low = left, high = right. No stereo positioning."
     private let restarting = "iOS audio is restarting. Try Sound check in a moment."
@@ -113,26 +113,65 @@ final class CuePlayer: ObservableObject {
         return false
     }
     private var sessionActive = false
-    private var graph: Graph?
+    private var graph: CueGraph?
+    private var nativePlayer: AVAudioPlayer?
+    @Published private(set) var referenceResult = "Not tested"
+    @Published private(set) var cueResult = "Not tested"
+    @Published private(set) var outputSummary = ""
+    private var attempt = ""
+    private var started = DispatchTime.now()
+    private var timeout: Task<Void, Never>?
+    var referencePlaying: Bool { playback.current?.kind == .reference }
+    var previewBusy: Bool { playback.current?.kind == .preview && !playback.holdingPreview }
 
-    // Construct only after activation, with the current hardware format.
-    // Discard the entire graph on disconnect, interruption or media reset.
-    private final class Graph {
-        let engine = AVAudioEngine()
-        let player = AVAudioPlayerNode()
+    private var volume: Double {
+        min(1, max(0.1, UserDefaults.standard.object(forKey: "cueVolume") as? Double ?? 1))
+    }
 
-        init() {
-            engine.attach(player)
-            engine.connect(player, to: engine.mainMixerNode, format: Cue.format)
+    // Only route classes and numeric settings. Keep the last two outcomes
+    // in memory across idle notifications and tab changes.
+    private func describeOutput() -> String {
+        let current = output
+        let route = current.route
+        let port = route.headphoneID == nil ? "No headphone output" :
+            route.handsFree ? "Hands-free" : current.bluetooth ? "Bluetooth" : "Wired"
+        let prompts = !route.promptsAllowed ? "off" : route.shortPrompts ? "short" : "normal"
+        return "\(port) · \(route.channels) ch · \(Int(route.sampleRate)) Hz · prompts \(prompts)\n" +
+            "Media \(Int((session.outputVolume * 100).rounded()))% · Cue \(Int((volume * 100).rounded()))%"
+    }
+
+    private func beginAttempt(_ label: String, level: String) {
+        started = .now()
+        let mode = session.mode == .voicePrompt ? "voice prompt" : "media"
+        attempt = "\(label) · \(mode) · \(level)"
+        outputSummary = describeOutput()
+    }
+
+    private func report(_ kind: CuePlayback.Kind, _ result: String) {
+        let elapsed = (DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1_000_000
+        let text = "\(attempt)\n\(result) · \(elapsed) ms"
+        if kind == .reference { referenceResult = text } else { cueResult = text }
+    }
+
+    private func expectCompletion(_ request: CuePlayback, seconds: Double) {
+        timeout?.cancel()
+        timeout = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
+            guard let self, self.playback.awaitingCompletion(of: request) else { return }
+            self.stop("Playback timed out. Reconnect headphones and retry.")
         }
     }
 
     private func tearDownGraph() {
+        timeout?.cancel()
+        timeout = nil
+        nativePlayer?.delegate = nil
+        nativePlayer?.stop()
+        nativePlayer = nil
         let old = graph
         graph = nil
         playingSoundprint = nil
-        old?.player.stop()
-        old?.engine.stop()
+        old?.stop()
         if sessionActive {
             try? session.setActive(false, options: .notifyOthersOnDeactivation)
             sessionActive = false
@@ -140,12 +179,13 @@ final class CuePlayer: ObservableObject {
     }
 
     func stop(_ message: String) {
+        if let current = playback.current, !playback.holdingPreview { report(current.kind, message) }
         playback.stop()
         tearDownGraph()
         status = message
     }
 
-    private var output: (route: CueRoute, name: String) {
+    private var output: (route: CueRoute, name: String, bluetooth: Bool) {
         let outputs = session.currentRoute.outputs
         let port = outputs.count == 1 ? outputs.first : nil
         let id = port.flatMap { output -> String? in
@@ -157,25 +197,42 @@ final class CuePlayer: ObservableObject {
                              channels: session.outputNumberOfChannels, sampleRate: session.sampleRate,
                              monoAudio: UIAccessibility.isMonoAudioEnabled, shortPrompts: style == .short,
                              promptsAllowed: style != .none, muted: session.outputVolume == 0)
-        return (route, port?.portName ?? "Headphones")
+        let bluetooth = port?.portType == .bluetoothA2DP || port?.portType == .bluetoothLE
+        return (route, bluetooth ? "Bluetooth" : "Headphones", bluetooth)
     }
 
     func checkOutput(invalidatedAt: DispatchTime? = nil) {
         guard playback.servicesAvailable else {
             status = restarting
+            outputSummary = restarting
             return
         }
+        outputSummary = describeOutput()
         var current = output
-        guard playback.refresh(on: current.route, engineRunning: graph?.engine.isRunning == true,
-                               playerRunning: graph?.player.isPlaying == true, invalidatedAt: invalidatedAt) else { return }
-        if graph != nil {
+        let interrupted = playback.holdingPreview ? nil : playback.current
+        let engineUp = nativePlayer != nil || graph?.engine.isRunning == true
+        let playerUp = nativePlayer?.isPlaying ?? (graph?.player.isPlaying == true)
+        guard playback.refresh(on: current.route, engineRunning: engineUp,
+                               playerRunning: playerUp, invalidatedAt: invalidatedAt) else { return }
+        if graph != nil || nativePlayer != nil {
+            let observed = current.route
+            if let interrupted {
+                report(interrupted.kind, !engineUp ? "Engine stopped" : !playerUp ? "Player stopped" :
+                        observed != interrupted.route ? "Route changed" : "Output interrupted")
+            }
             tearDownGraph()
             current = output
+            if interrupted != nil && observed.sameOutput(as: current.route) && current.route.headphoneID != nil,
+               current.route.output(replay: false) == .stereo {
+                playback.stop(blockedOn: current.route)
+                status = "Playback stopped. Check your headphones and tap a sound to retry."
+                return
+            }
         }
         switch current.route.output(replay: false) {
         case .unavailable(let message): status = message
         case .pitch: status = pitchGuide
-        case .stereo: status = "Output: \(current.name). Verify stereo in Sound check."
+        case .stereo: status = "Stereo output · \(current.name)"
         }
     }
 
@@ -185,7 +242,9 @@ final class CuePlayer: ObservableObject {
     }
 
     func interrupted(at time: DispatchTime) {
+        let active = playback.holdingPreview ? nil : playback.current
         guard playback.interrupt(at: time) else { return }
+        if let active { report(active.kind, "Session interrupted") }
         // iOS has deactivated the session. An end event isn't guaranteed;
         // only a fresh cue may attempt activation, including during a call.
         sessionActive = false
@@ -195,14 +254,21 @@ final class CuePlayer: ObservableObject {
     }
 
     func mediaServices(available: Bool) {
+        if let active = playback.current, !playback.holdingPreview { report(active.kind, "Media services reset") }
         playback.mediaServices(available: available)
         sessionActive = false
+        timeout?.cancel()
+        nativePlayer = nil
         graph = nil
         playingSoundprint = nil
         checkOutput()
     }
 
-    func play(_ cue: Cue, kind: CuePlayback.Kind = .standard) {
+    func play(_ cue: Cue, kind: CuePlayback.Kind = .preview) {
+        if let nativePlayer, nativePlayer.isPlaying {
+            if kind == .simulation, playback.enqueueSimulation(cue, on: output.route) { return }
+            if kind == .preview && previewBusy && playback.current?.route == output.route { return }
+        }
         play(kind: kind, cue: cue) { try cue.buffer() }
     }
 
@@ -214,25 +280,109 @@ final class CuePlayer: ObservableObject {
         play(kind: .standard, soundprint: id) { try SoundprintAudio.buffer(events) }
     }
 
-    private func prepare(kind: CuePlayback.Kind, replay: Bool) throws -> (request: CuePlayback, name: String) {
+    func playReference() {
+        guard playback.servicesAvailable else { referenceResult = restarting; return }
+        if referencePlaying { stop("Reference stopped."); return }
+        if graph != nil || nativePlayer != nil { stop("Preview stopped.") }
+        do {
+            try activate(media: true)
+            beginAttempt("Native 600 Hz", level: "−18 dBFS")
+            let route = output.route
+            if case .unavailable(let message) = route.output(replay: true) {
+                return blocked(message, cue: nil, referenceTest: true)
+            }
+            try playNative(HeadphoneWave.reference(), request: CuePlayback(route: route, kind: .reference), cue: nil)
+        } catch {
+            let stage = sessionStep.isEmpty ? "WAV decode" : sessionStep
+            attempt = "Native · \(stage)"
+            started = .now()
+            blocked("\(stage) failed (\((error as NSError).code)).", cue: nil, referenceTest: true)
+        }
+    }
+
+    private func playNative(_ data: Data, request: CuePlayback, cue: Cue?) throws {
+        let test = request.kind == .reference
+        let player = try AVAudioPlayer(data: data, fileTypeHint: AVFileType.wav.rawValue)
+        nativePlayer = player
+        player.delegate = self
+        player.volume = test ? 1 : Float(volume)
+        guard player.prepareToPlay() else {
+            return blocked("Native player could not prepare.", cue: cue, referenceTest: test)
+        }
+        let actual = output.route
+        guard actual.useMediaMode, let ready = request.afterStartup(on: actual), playback.schedule(ready) else {
+            return blocked(changed, cue: cue, referenceTest: test)
+        }
+        guard player.play() else {
+            return blocked("Native player could not start.", cue: cue, referenceTest: test)
+        }
+        status = "Playing · \(cue?.name ?? "Reference tone")"
+        report(ready.kind, "Native player started")
+        expectCompletion(ready, seconds: player.duration + 2)
+    }
+
+    func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        guard nativePlayer === player, let current = playback.current else { return }
+        report(current.kind, flag ? "Native playback finished" : "Native playback failed")
+        if flag, UIApplication.shared.applicationState == .active,
+           let next = playback.nextSimulation(after: current, on: output.route) {
+            do {
+                let buffer = try next.buffer()
+                beginAttempt(next.name, level: CueGraph.level(buffer, volume: Float(volume)))
+                try playNative(HeadphoneWave.cue(buffer), request: current, cue: next)
+            } catch {
+                blocked("Native cue failed (\((error as NSError).code)).", cue: next)
+            }
+            return
+        }
+        playback.stop()
+        tearDownGraph()
+        checkOutput()
+    }
+
+    func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
+        guard nativePlayer === player else { return }
+        blocked("Native decode failed (\((error as NSError?)?.code ?? 0)).", cue: nil, referenceTest: referencePlaying)
+    }
+
+    private var sessionStep = ""
+    private func activate(media: Bool) throws {
+        sessionStep = media ? "Media category" : "Voice prompt category"
+        try session.setCategory(.playback, mode: media ? .default : .voicePrompt, options: .mixWithOthers)
+        sessionStep = "Disconnect protection"
+        try session.setPrefersInterruptionOnRouteDisconnect(true)
+        sessionStep = "Activation"
+        try session.setActive(true)
+        sessionActive = true
+        sessionStep = ""
+    }
+
+    private func prepare(kind: CuePlayback.Kind, replay: Bool) throws -> CuePlayback? {
+        if nativePlayer != nil { stop("Playback stopped.") }
         if let graph {
             let current = output
             let next = CuePlayback(route: current.route, kind: kind)
+            if kind == .preview {
+                switch playback.previewAction(on: current.route, engineRunning: graph.engine.isRunning,
+                                              playerRunning: graph.player.isPlaying) {
+                case .busy: return nil
+                case .reuse: return next
+                case .replace: break
+                }
+            }
             if let tail = playback.current,
                tail.canAppend(next, engineRunning: graph.engine.isRunning, playerRunning: graph.player.isPlaying) {
-                return (next, current.name)
+                return next
             }
             playback.stop()
             tearDownGraph()
         }
-        try session.setCategory(.playback, mode: replay ? .default : .voicePrompt, options: .mixWithOthers)
-        // Mixable prompts aren't Now Playing audio. Request a system
-        // interruption on unplug before audio can fall back to speaker.
-        try session.setPrefersInterruptionOnRouteDisconnect(true)
-        try session.setActive(true)
-        sessionActive = true
-        let current = output
-        return (CuePlayback(route: current.route, kind: kind), current.name)
+        let media = replay || output.route.useMediaMode
+        try activate(media: media)
+        if !replay && !media && output.route.useMediaMode {
+            try activate(media: true)
+        }
+        return CuePlayback(route: output.route, kind: kind)
     }
 
     private func play(kind: CuePlayback.Kind, cue: Cue? = nil, soundprint: UUID? = nil,
@@ -241,48 +391,82 @@ final class CuePlayer: ObservableObject {
             blocked(restarting, cue: cue)
             return
         }
+        let label = cue?.name ?? "Replay"
+        var stage = "PCM render"
+        sessionStep = ""
         do {
             let buffer = try render()
-            let (request, name) = try prepare(kind: kind, replay: cue == nil)
-            let mode = request.route.output(replay: cue == nil)
+            guard let prepared = try prepare(kind: kind, replay: cue == nil) else { return }
+            beginAttempt(label, level: CueGraph.level(buffer, volume: Float(volume)))
+            let mode = prepared.route.output(replay: cue == nil)
             switch mode {
             case .unavailable(let message):
                 blocked(message, cue: cue)
                 return
             case .pitch: cue?.centerForCall(buffer)
-            case .stereo: break
+            case .stereo:
+                if let cue, prepared.route.useMediaMode, graph == nil {
+                    stage = "Native cue"
+                    try playNative(HeadphoneWave.cue(buffer), request: prepared, cue: cue)
+                    return
+                }
             }
             let appending = graph != nil
-            let active = graph ?? Graph()
+            stage = "Engine setup"
+            let active = try graph ?? CueGraph()
             if !appending {
                 graph = active
+                stage = "Engine start"
                 try active.engine.start()
+            }
+            let current = output
+            guard let request = appending ? prepared : prepared.afterStartup(on: current.route) else {
+                return blocked(changed, cue: cue)
             }
             let player = active.player
             func stillValid() -> Bool {
                 request.canContinue(on: output.route, engineRunning: active.engine.isRunning,
                                     playerRunning: !appending || player.isPlaying)
             }
-            let volume = UserDefaults.standard.object(forKey: "cueVolume") as? Double ?? 1
-            player.volume = Float(min(1, max(0.1, volume)))
             guard stillValid(), playback.schedule(request) else { return blocked(changed, cue: cue) }
-            player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+            let coldBluetooth = !appending && current.bluetooth && mode == .stereo && !current.route.shortPrompts
+            stage = "Scheduling"
+            try active.schedule(buffer, coldBluetooth: coldBluetooth, volume: volume) { [weak self] _ in
                 Task { @MainActor in
-                    guard let self, self.playback.finish(request) else { return }
+                    guard let self, self.playback.current?.id == request.id else { return }
+                    guard self.graph?.engine.isRunning == true, self.graph?.player.isPlaying == true else {
+                        self.checkOutput()
+                        return
+                    }
+                    self.timeout?.cancel()
+                    self.report(request.kind, "Playback callback")
+                    if self.playback.holdPreview(request) {
+                        self.status = "\(cue?.name ?? "Preview") · \(current.name)"
+                        // Keep only a completed manual preview warm. A new
+                        // request owns a new ID, so this expiry can't stop it.
+                        try? await Task.sleep(for: .milliseconds(1500))
+                    }
+                    guard self.playback.finish(request) else { return }
                     self.tearDownGraph()
                     self.checkOutput()
                 }
             }
             guard stillValid() else { return blocked(changed, cue: cue) }
-            if !appending { player.play() }
+            stage = "Player start"
+            if !appending { try active.startPlayer() }
+            report(kind, "Engine started")
+            if kind == .preview { expectCompletion(request, seconds: 3) }
             playingSoundprint = soundprint
-            status = mode == .pitch ? pitchGuide : "Playing · \(name)"
+            status = mode == .pitch ? pitchGuide : "Playing · \(cue?.name ?? current.name)"
         } catch {
-            blocked("iOS audio unavailable (\((error as NSError).code)). Reconnect headphones and try Sound check.", cue: cue)
+            let failure = sessionStep.isEmpty ? stage : sessionStep
+            started = .now()
+            attempt = label
+            blocked("\(failure) failed (\((error as NSError).code)). Reconnect headphones and retry.", cue: cue)
         }
     }
 
-    private func blocked(_ message: String, cue: Cue?) {
+    private func blocked(_ message: String, cue: Cue?, referenceTest: Bool = false) {
         let route = playback.servicesAvailable ? output.route : nil
         let reason: String
         if case .unavailable(let advice) = route?.output(replay: cue == nil) {
@@ -290,8 +474,12 @@ final class CuePlayer: ObservableObject {
         } else {
             reason = message
         }
-        playback.stop(blockedOn: route)
+        report(referenceTest ? .reference : .standard, message)
+        playback.stop()
         tearDownGraph()
+        // Deactivation can restore an apparently healthy idle route. Associate
+        // the failure with that snapshot so it survives delayed notifications.
+        if playback.servicesAvailable { playback.stop(blockedOn: output.route) }
         status = cue.map { "\($0.name) · \(reason)" } ?? reason
         if cue != nil && UIApplication.shared.applicationState == .active {
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
@@ -343,6 +531,7 @@ struct SoundLab: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(audio.previewBusy || audio.referencePlaying)
         .accessibilityLabel("Play \(cue.name)")
         .accessibilityHint(description)
         .accessibilityAddTraits(active ? .isSelected : [])
@@ -354,6 +543,21 @@ struct SoundLab: View {
         NavigationStack {
             List {
                 Section {
+                    Button(action: audio.playReference) {
+                        Label(audio.referencePlaying ? "Stop reference" : "Play reference tone",
+                              systemImage: audio.referencePlaying ? "stop.fill" : "speaker.wave.2.fill")
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(audio.outputSummary)
+                        Text("Reference: \(audio.referenceResult)")
+                        Text("Cue: \(audio.cueResult)")
+                    }
+                    .font(.footnote.monospacedDigit())
+                    .fixedSize(horizontal: false, vertical: true)
+                } footer: {
+                    Text("One steady tone in both ears. Uses media volume, not Cue volume. Then try Left now below.")
+                }
+                Section {
                     preview(.leftAhead, "Low · Single pulse")
                     preview(.rightAhead, "High · Single pulse")
                     preview(.leftNow, "Low · Double pulse")
@@ -362,6 +566,7 @@ struct SoundLab: View {
                     Label(audio.status, systemImage: "headphones")
                         .font(.subheadline).textCase(nil)
                         .padding(.bottom, 8)
+                    Text("Tap a sound to play it.").textCase(nil)
                 } footer: {
                     Text("On a mono call, pitch tells you the direction: low for left, high for right.")
                 }

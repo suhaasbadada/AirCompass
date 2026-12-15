@@ -1,5 +1,6 @@
 import CoreLocation
 import MapKit
+import SwiftUI
 
 // One tracker per preview. Pause/resume keep it alive so cues don't repeat.
 final class RouteTracker {
@@ -54,9 +55,169 @@ private extension AirCompassPoint {
 extension CLLocation {
     static let freshnessWindow: TimeInterval = 5
 
+    var isStationary: Bool {
+        (0...0.4).contains(speed) && (0...0.5).contains(speedAccuracy)
+    }
+
     func isFresh(at now: Date = Date()) -> Bool {
         (0...Self.freshnessWindow).contains(now.timeIntervalSince(timestamp)) &&
             CLLocationCoordinate2DIsValid(coordinate) && horizontalAccuracy.isFinite && horizontalAccuracy >= 0
+    }
+}
+
+// Core Location course is clockwise from true north, independent of which
+// way the phone is held. Never derive it from two jittering positions.
+struct WalkBearing: Equatable {
+    let degrees: Double
+
+    init?(_ reading: Double, accuracy: Double, previous: Self? = nil) {
+        guard (0..<360).contains(reading), (0...25).contains(accuracy) else { return nil }
+        guard let previous else { degrees = reading; return }
+        let delta = Self.difference(reading, previous.degrees)
+        // Suppress tiny shifts, but don't smooth across a real corner.
+        let step = abs(delta) < 5 ? 0 : abs(delta) < 35 ? delta / 2 : delta
+        degrees = (previous.degrees + step + 360).truncatingRemainder(dividingBy: 360)
+    }
+
+    init?(courseOf fix: CLLocation, at now: Date, previous: Self?) {
+        guard fix.isFresh(at: now), fix.horizontalAccuracy <= 10,
+              fix.speed.isFinite, fix.speed >= 0.8, fix.speedAccuracy >= 0,
+              fix.speed - fix.speedAccuracy >= 0.4 else { return nil }
+        self.init(fix.course, accuracy: fix.courseAccuracy, previous: previous)
+    }
+
+    var cardinal: String {
+        ["N", "NE", "E", "SE", "S", "SW", "W", "NW"][Int((degrees + 22.5) / 45) % 8]
+    }
+
+    // SwiftUI annotations face the screen. Only the difference between
+    // course and the rendered camera heading belongs on the arrow.
+    func relative(to heading: Double) -> Double { Self.difference(degrees, heading) }
+
+    private static func difference(_ angle: Double, _ reference: Double) -> Double {
+        let delta = (angle - reference).truncatingRemainder(dividingBy: 360)
+        return (delta + 540).truncatingRemainder(dividingBy: 360) - 180
+    }
+
+    init?(from a: MKMapPoint, to b: MKMapPoint) {
+        let width = MKMapSize.world.width
+        let east = b.x - a.x - ((b.x - a.x) / width).rounded() * width
+        let north = a.y - b.y // Mercator y increases southward.
+        guard hypot(east, north) > 0 else { return nil }
+        self.init((atan2(east, north) * 180 / .pi + 360).truncatingRemainder(dividingBy: 360), accuracy: 0)
+    }
+
+    // A route frame is for the camera only, never a measured direction or
+    // a navigation cue. Use matched progress, not the nearest parallel leg.
+    static func frame(_ line: MKPolyline, at meters: Double) -> (coordinate: CLLocationCoordinate2D, bearing: Self)? {
+        let points = UnsafeBufferPointer(start: line.points(), count: line.pointCount)
+        var remaining = meters
+        var last: (CLLocationCoordinate2D, Self)?
+        for (a, end) in zip(points, points.dropFirst()) {
+            var b = end
+            let width = MKMapSize.world.width
+            b.x += ((a.x - b.x) / width).rounded() * width
+            let length = a.distance(to: b)
+            if length > 0.5, let bearing = Self(from: a, to: b) {
+                if length > remaining {
+                    let fraction = remaining / length
+                    var x = a.x + fraction * (b.x - a.x)
+                    x -= floor(x / width) * width
+                    let point = MKMapPoint(x: x, y: a.y + fraction * (b.y - a.y))
+                    return (point.coordinate, bearing)
+                }
+                last = (end.coordinate, bearing)
+            }
+            remaining = max(0, remaining - length)
+        }
+        return last
+    }
+}
+
+// Display state only: never feed camera orientation back into matching.
+struct WalkFollow {
+    enum Mode { case inactive, following, exploring, overview }
+    private(set) var mode = Mode.inactive
+    var enabled: Bool { mode == .following }
+    private(set) var heading: WalkBearing?
+    private(set) var travel: WalkBearing?
+    private var pending: WalkBearing?
+    private var lastSample: Date?
+    private var lastCenter: CLLocation?
+    private var lastHeading: Double?
+
+    mutating func loseCourse() {
+        travel = nil
+        pending = nil
+        lastSample = nil
+    }
+
+    mutating func select(_ mode: Mode) {
+        self.mode = mode
+        lastCenter = nil
+    }
+
+    // Enter perspective even before GPS is acquired. The route coordinate
+    // is not published as a location or used to draw a walker.
+    mutating func routeCamera(_ line: MKPolyline, at progress: Double) -> MapCamera? {
+        guard enabled, let frame = WalkBearing.frame(line, at: progress) else { return nil }
+        loseCourse()
+        heading = frame.bearing
+        return Self.perspective(frame.coordinate, along: frame.bearing)
+    }
+
+    mutating func observe(_ fix: CLLocation, at now: Date, tangent: @autoclosure () -> WalkBearing?) {
+        guard fix.isFresh(at: now), fix.horizontalAccuracy <= 10 else { loseCourse(); return }
+        if let lastSample {
+            guard fix.timestamp > lastSample else { return }
+            if fix.timestamp.timeIntervalSince(lastSample) > CLLocation.freshnessWindow { loseCourse() }
+        }
+        lastSample = fix.timestamp
+        let measured = WalkBearing(courseOf: fix, at: now, previous: travel)
+        guard let direction = measured ?? tangent() else {
+            travel = nil
+            pending = nil
+            return
+        }
+        // A single bad course must not spin the map. A second, distinct
+        // reading confirms a corner or a genuine reversal even at low speed.
+        if let heading, abs(direction.relative(to: heading.degrees)) >= 55,
+           pending.map({ abs(direction.relative(to: $0.degrees)) > 30 }) ?? true {
+            pending = direction
+            travel = nil
+            return
+        }
+        pending = nil
+        travel = measured
+        heading = direction
+    }
+
+    mutating func camera(at fix: CLLocation, simulated: WalkBearing? = nil) -> MapCamera? {
+        guard enabled else { return nil }
+        if let simulated { heading = simulated }
+        guard let heading else { return nil }
+        if let lastCenter, let lastHeading {
+            let threshold = simulated != nil ? 2 : fix.isStationary
+                ? max(10, lastCenter.horizontalAccuracy + fix.horizontalAccuracy)
+                : min(8, max(4, fix.horizontalAccuracy))
+            let turning = abs(heading.relative(to: lastHeading)) >= 5
+            guard turning || lastCenter.distance(from: fix) >= threshold else { return nil }
+        }
+        lastCenter = fix
+        self.lastHeading = heading.degrees
+        return Self.perspective(fix.coordinate, along: heading)
+    }
+
+    // At 60° pitch this puts the walker about 70% down a portrait map
+    // and keeps both the immediate corner and the road beyond in view.
+    static func perspective(_ coordinate: CLLocationCoordinate2D, along bearing: WalkBearing) -> MapCamera {
+        var center = MKMapPoint(coordinate)
+        let offset = 32 * MKMapPointsPerMeterAtLatitude(coordinate.latitude)
+        let radians = bearing.degrees * .pi / 180
+        center.x += sin(radians) * offset
+        center.y -= cos(radians) * offset
+        center.x -= floor(center.x / MKMapSize.world.width) * MKMapSize.world.width
+        return MapCamera(centerCoordinate: center.coordinate, distance: 175, heading: bearing.degrees, pitch: 60)
     }
 }
 
@@ -89,6 +250,10 @@ final class WalkSimulation {
         didSet { if ![1, 2, 5, 10].contains(speed) { speed = oldValue } }
     }
     var isBacktracking: Bool { turnAround != nil }
+    var bearing: WalkBearing? {
+        let a = path[segment - 1].point, b = path[segment].point
+        return isBacktracking ? WalkBearing(from: b, to: a) : WalkBearing(from: a, to: b)
+    }
     var canBacktrack: Bool { state == .playing && !isBacktracking && distance >= backtrackMeters }
 
     init?(_ polyline: MKPolyline) {

@@ -266,6 +266,7 @@ pub struct AirCompassRoute {
     turns: VecDeque<Turn>,
     forecast: AirCompassForecast,
     along: f64,
+    has_match: bool,
     pending_jump: Option<f64>,
     far_fixes: u8,
     near_end: bool,
@@ -302,6 +303,7 @@ impl AirCompassRoute {
             path,
             forecast: AirCompassForecast::default(),
             along: 0.0,
+            has_match: false,
             pending_jump: None,
             far_fixes: 0,
             near_end: false,
@@ -359,8 +361,15 @@ impl AirCompassRoute {
     }
 
     fn ambiguous(&self, fix: XY, along: f64, offset: f64, accuracy: f64) -> bool {
-        self.projections(fix)
-            .any(|(s, d)| (s - along).abs() > 12.0 && d <= (offset + accuracy.max(5.0)).min(10.0))
+        self.projections(fix).any(|(s, d)| {
+            let separation = (s - along).abs();
+            // Beyond the local corner window, a distant return leg can still
+            // compete within the reported error. Exclude nearby vertices on
+            // the same stretch of path, even on densely sampled routes.
+            separation > 12.0
+                && (d <= (offset + accuracy.max(5.0)).min(10.0)
+                    || (separation > 2.0 * d && d <= offset + accuracy))
+        })
     }
 
     fn locate(&self, fix: XY) -> (f64, f64) {
@@ -451,8 +460,15 @@ impl AirCompassRoute {
             return AirCompassProgress::silent(AMBIGUOUS);
         }
         let confirmed = pending.filter(|s| (s - along).abs() <= 10.0);
-        // A single jump must not consume turns or snap to the destination.
-        if along > self.along + 50.0 && confirmed.is_none() {
+        // Once anchored, allow brisk walking plus 12 m of GPS scatter.
+        // A larger step needs corroboration and is not arrival evidence.
+        // Keep the original acquisition limit for first fixes and gaps.
+        let step_limit = if continuous && self.has_match {
+            12.0 + 3.0 * dt
+        } else {
+            50.0
+        };
+        if along > self.along + step_limit && confirmed.is_none() {
             self.pending_jump = Some(along);
             return uncertain;
         }
@@ -468,7 +484,7 @@ impl AirCompassRoute {
                 (0.0..=8.0).contains(&accuracy)
                     && end.along - s <= ARRIVAL_METERS
                     && p.distance(end.point) <= ARRIVAL_METERS
-                    && s <= self.along + 50.0
+                    && s <= self.along + step_limit
                     && !self.ambiguous(p, s, offset, accuracy)
             });
         }
@@ -496,6 +512,11 @@ impl AirCompassRoute {
             if let Some(low) = self.warned_at {
                 if along < low + 12.0 && along < self.along - 4.0 {
                     self.warned_at = Some(low.min(along));
+                    // If they start returning, cancel any pending detour
+                    // without rearming the warning on a few meters of drift.
+                    if along > low + 4.0 {
+                        return uncertain;
+                    }
                     return AirCompassProgress::silent(BACKTRACKING);
                 }
                 self.warned_at = None;
@@ -512,6 +533,7 @@ impl AirCompassRoute {
             return uncertain;
         }
         self.along = self.along.max(along);
+        self.has_match = true;
         self.near_end = near_end;
         if self.near_end && was_near {
             self.arrived = true;

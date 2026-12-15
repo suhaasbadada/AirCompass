@@ -68,15 +68,15 @@ fn ffi_progress_keeps_furthest_match_through_arrival() {
         assert!((plan.length_meters - 120.).abs() < 0.01);
         assert!((plan.first_cue_meters - 112.).abs() < 0.01);
         assert_eq!(aircompass_route_progress_meters(route), 0.);
-        for (y, matched) in [
-            (30., 30.),
-            (26., 30.),  // drift
-            (120., 30.), // isolated jump
-            (70., 70.),
-            (111., 111.),
-            (113., 113.), // first reliable fix in the arrival zone
+        for (y, matched, dt) in [
+            (30., 30., 1.),
+            (26., 30., 1.),  // drift
+            (120., 30., 1.), // isolated jump
+            (70., 70., 20.),
+            (111., 111., 20.),
+            (113., 113., 1.), // first reliable fix in the arrival zone
         ] {
-            assert_eq!(aircompass_route_update(route, p(0., y), 4., 1.).sound, NONE);
+            assert_eq!(aircompass_route_update(route, p(0., y), 4., dt).sound, NONE);
             assert!((aircompass_route_progress_meters(route) - matched).abs() < 0.01);
         }
         let arrival = aircompass_route_update(route, p(0., 114.), 4., 1.);
@@ -122,16 +122,16 @@ fn drift_and_reentry_do_not_replay_or_reverse_cues() {
     let mut route = walk();
     let start = route.update(p(0., 0.), 4., 0.);
     assert!((start.distance_meters - 60.).abs() < 0.01);
-    assert_eq!(route.update(p(35., 0.), 4., 1.).sound, LEFT_AHEAD);
+    assert_eq!(route.update(p(35., 0.), 4., 18.).sound, LEFT_AHEAD);
     silent(route.update(p(37., 27.), 5., 1.), UNCERTAIN);
     assert_eq!(route.update(p(38., 1.), 4., 1.).sound, NONE);
     // A coarse fix inside the now zone can't consume the cue.
-    assert_eq!(route.update(p(55., 0.), 10., 1.).sound, NONE);
+    assert_eq!(route.update(p(55., 0.), 10., 8.).sound, NONE);
     assert_eq!(route.update(p(55., 0.), 4., 1.).sound, LEFT_NOW);
     for fix in [p(51., 1.), p(56., 0.), p(60., 3.), p(59., 0.)] {
         assert_eq!(route.update(fix, 4., 1.).sound, NONE);
     }
-    let next = route.update(p(60., 28.), 4., 1.);
+    let next = route.update(p(60., 28.), 4., 14.);
     assert_eq!((next.side, next.sound), (RIGHT, RIGHT_AHEAD));
     assert!((next.distance_meters - 22.).abs() < 0.01);
     let plan = unsafe { aircompass_route_forecast(&route) };
@@ -170,14 +170,14 @@ fn consecutive_outgoing_fixes_confirm_a_turn_even_without_a_now_cue() {
     assert!((route.along - 64.).abs() < 0.01);
     let drift = route.update(p(59., 0.), 4., 1.);
     assert_eq!((drift.side, drift.sound), (NO_SIDE, NONE));
-    assert_eq!(route.update(p(60., 25.), 4., 1.).sound, RIGHT_AHEAD);
+    assert_eq!(route.update(p(60., 25.), 4., 12.).sound, RIGHT_AHEAD);
 }
 
 #[test]
 fn past_corner_drift_does_not_display_a_completed_turn() {
     let mut route = walk();
     route.update(p(30., 0.), 3., 1.);
-    assert_eq!(route.update(p(55., 0.), 3., 1.).sound, LEFT_NOW);
+    assert_eq!(route.update(p(55., 0.), 3., 12.).sound, LEFT_NOW);
     for fix in [p(60., 3.), p(59., 0.), p(60., 5.)] {
         let progress = route.update(fix, 3., 1.);
         assert_eq!(
@@ -186,7 +186,7 @@ fn past_corner_drift_does_not_display_a_completed_turn() {
         );
         assert!((94.0..=102.0).contains(&progress.distance_meters));
     }
-    let next = route.update(p(60., 27.), 3., 1.);
+    let next = route.update(p(60., 27.), 3., 11.);
     assert_eq!((next.side, next.sound), (RIGHT, RIGHT_AHEAD));
 }
 
@@ -233,7 +233,7 @@ fn shortcut_confirms_forward_rejoin_before_skipping_turns() {
 fn missed_turn_goes_silent_then_recovers_without_late_turn() {
     let mut route = walk();
     assert_eq!(route.update(p(40., 0.), 4., 1.).sound, LEFT_AHEAD);
-    assert_eq!(route.update(p(64., 0.), 4., 1.).sound, NONE);
+    assert_eq!(route.update(p(64., 0.), 4., 12.).sound, NONE);
     silent(route.update(p(72., 0.), 4., 1.), UNCERTAIN);
     silent(route.update(p(82., 0.), 4., 1.), UNCERTAIN);
     silent(route.update(p(86., 0.), 4., 1.), OFF_ROUTE);
@@ -241,7 +241,7 @@ fn missed_turn_goes_silent_then_recovers_without_late_turn() {
     assert_eq!((reentry.status, reentry.sound), (TRACKING, NONE));
     assert_eq!(route.update(p(60., 4.), 4., 1.).sound, NONE);
     assert_eq!(route.update(p(59., 0.), 4., 1.).sound, NONE);
-    let next = route.update(p(60., 25.), 4., 1.);
+    let next = route.update(p(60., 25.), 4., 12.);
     assert_eq!((next.side, next.sound), (RIGHT, RIGHT_AHEAD));
 }
 
@@ -249,7 +249,7 @@ fn missed_turn_goes_silent_then_recovers_without_late_turn() {
 fn direct_now_never_backfills_ahead() {
     let mut route = walk();
     route.update(p(25., 0.), 4., 1.);
-    assert_eq!(route.update(p(54., 0.), 4., 1.).sound, LEFT_NOW);
+    assert_eq!(route.update(p(54., 0.), 4., 15.).sound, LEFT_NOW);
     assert_eq!(route.update(p(49., 0.), 4., 1.).sound, NONE);
 }
 
@@ -330,6 +330,99 @@ fn planned_hairpin_has_one_u_turn_and_no_backtracking_alarm() {
 
 fn straight() -> AirCompassRoute {
     AirCompassRoute::new(&[p(0., 0.), p(120., 0.)]).unwrap()
+}
+
+#[test]
+fn forward_spike_does_not_ratchet_progress_or_consume_a_turn() {
+    for (mut route, expected) in [(straight(), vec![]), (walk(), vec![LEFT_AHEAD, LEFT_NOW])] {
+        route.update(p(20., 0.), 4., 1.);
+        silent(route.update(p(47., 0.), 4., 1.), UNCERTAIN);
+        assert!((route.along - 20.).abs() < 0.01);
+        let mut cues = Vec::new();
+        for x in 21..=56 {
+            let y = if x % 2 == 0 { 2. } else { -2. };
+            let progress = route.update(p(x as f64, y), 4., 1.);
+            assert_eq!(progress.status, TRACKING);
+            assert!((route.along - x as f64).abs() < 0.01);
+            if progress.sound != NONE {
+                cues.push(progress.sound);
+            }
+        }
+        assert_eq!(cues, expected);
+    }
+}
+
+#[test]
+fn origin_anchors_progress_and_elapsed_time_allows_a_longer_step() {
+    let mut route = straight();
+    route.update(p(0., 0.), 4., 0.);
+    silent(route.update(p(25., 0.), 4., 1.), UNCERTAIN);
+    assert_eq!(route.along, 0.);
+    assert_eq!(route.update(p(1., 0.), 4., 1.).status, TRACKING);
+    assert_eq!(route.update(p(17., 0.), 4., 5.).status, TRACKING);
+    assert!((route.along - 17.).abs() < 0.01);
+}
+
+#[test]
+fn stationary_drift_and_poor_fixes_do_not_confirm_a_jump() {
+    let mut route = walk();
+    for _ in 0..3 {
+        for x in [0., 1., -2., 3., 0.] {
+            let fix = route.update(p(x, 2.), 4., 1.);
+            assert_eq!((fix.status, fix.sound), (TRACKING, NONE));
+        }
+        silent(route.update(p(36., 0.), 4., 1.), UNCERTAIN);
+        silent(route.update(p(37., 0.), 25., 1.), UNCERTAIN);
+        silent(route.update(p(38., 0.), 4., 1.), UNCERTAIN);
+        assert!(route.along <= 3.01);
+    }
+    for x in [4., 6., 8.] {
+        assert_eq!(route.update(p(x, 0.), 4., 1.).status, TRACKING);
+    }
+    silent(route.update(p(9., 31.), 4., 1.), UNCERTAIN);
+    silent(route.update(p(9., 33.), 4., 1.), OFF_ROUTE);
+    assert_eq!(route.update(p(10., 1.), 4., 1.).status, TRACKING);
+    assert!((route.along - 10.).abs() < 0.01);
+}
+
+#[test]
+fn implausible_endpoint_jump_does_not_count_as_arrival_evidence() {
+    let mut route = AirCompassRoute::new(&[p(0., 0.), p(60., 0.)]).unwrap();
+    route.update(p(15., 0.), 4., 1.);
+    silent(route.update(p(55., 0.), 4., 1.), UNCERTAIN);
+    assert_eq!(route.update(p(56., 0.), 4., 1.).sound, NONE);
+    assert_eq!(route.update(p(57., 0.), 4., 1.).sound, ARRIVAL);
+}
+
+#[test]
+fn batch_arrival_respects_step_limit_but_allows_a_gap() {
+    for dt in [2., 20.] {
+        let mut route = AirCompassRoute::new(&[p(0., 0.), p(60., 0.)]).unwrap();
+        route.update(p(15., 0.), 4., 1.);
+        let result = route.update_with_prior(p(56., 0.), 4., dt, Some((p(55., 0.), 4.)));
+        if dt == 2. {
+            silent(result, UNCERTAIN);
+            assert!((route.along - 15.).abs() < 0.01);
+        } else {
+            assert_eq!((result.status, result.sound), (ARRIVED, ARRIVAL));
+        }
+    }
+}
+
+#[test]
+fn parallel_return_just_beyond_ten_meters_is_still_ambiguous() {
+    let mut route =
+        AirCompassRoute::new(&[p(0., 0.), p(60., 0.), p(60., 14.), p(0., 14.)]).unwrap();
+    for _ in 0..3 {
+        silent(route.update(p(5., 11.), 8., 1.), AMBIGUOUS);
+        assert_eq!(route.along, 0.);
+    }
+    for x in 5..=35 {
+        let progress = route.update(p(x as f64, 0.), 4., 1.);
+        assert_eq!(progress.status, TRACKING);
+        assert!((route.along - x as f64).abs() < 0.01);
+    }
+    assert_eq!(route.turns.front().unwrap().emitted, LEFT_AHEAD);
 }
 
 #[test]

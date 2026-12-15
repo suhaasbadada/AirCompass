@@ -27,6 +27,8 @@ extension Color {
 
 struct SettingsView: View {
     @EnvironmentObject private var audio: CuePlayer
+    @EnvironmentObject private var history: WalkHistory
+    @State private var showingSimulator = false
     @AppStorage("cueVolume") private var volume = 1.0
     @AppStorage("simulationSpeed") private var speed = 1
     @AppStorage("saveWalks") private var saveWalks = true
@@ -67,13 +69,18 @@ struct SettingsView: View {
                 Section {
                     Toggle("Pocket mode", isOn: $pocketMode)
                     Toggle("Keep screen awake", isOn: $keepAwake)
+                } header: {
+                    Text("Walking")
+                } footer: {
+                    Text("Pocket mode keeps live GPS and cues active when locked or using another app. Switching tabs pauses guidance. Simulations always pause on lock.")
+                }
+                Section("Simulation") {
+                    Button { showingSimulator = true } label: {
+                        Label("Simulate Walk", systemImage: "play.circle.fill").frame(minHeight: 44)
+                    }
                     Picker("Default simulation speed", selection: $speed) {
                         ForEach([1, 2, 5, 10], id: \.self) { Text("\($0)×").tag($0) }
                     }
-                } header: {
-                    Text("Walking & simulation")
-                } footer: {
-                    Text("Pocket mode keeps live GPS and cues active when locked or using another app. Switching tabs pauses guidance. Simulations always pause on lock.")
                 }
                 Section {
                     Toggle("Save walks", isOn: $saveWalks)
@@ -88,13 +95,14 @@ struct SettingsView: View {
                        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String {
                         LabeledContent("AirCompass", value: "\(version) (\(build))")
                     }
-                    Text("Walk history stays on this iPhone. Search and directions use Apple Maps. Practice walks use a built-in route.")
+                    Text("Walk history stays on this iPhone. Search and directions use Apple Maps. With location access, destination search favors nearby places. Simulations use no GPS.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
             .scrollContentBackground(.hidden)
             .background(Color.walkBackground)
             .navigationTitle("Settings")
+            .sheet(isPresented: $showingSimulator) { WalkSimulator(history: history) }
             .onAppear { audio.checkOutput() }
             .onDisappear { audio.stop("Preview stopped.") }
         }
